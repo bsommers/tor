@@ -1,0 +1,85 @@
+# One Ring
+
+See every git repository, branch and worktree on a machine from one place: what is
+dirty, what was never pushed, what is already merged.
+
+Status: **phase 1** (scanner, index, CLI). See [docs/CHECKPOINT.md](docs/CHECKPOINT.md).
+
+## Quickstart
+
+Needs Python 3.11+, [uv](https://docs.astral.sh/uv/) and git 2.36 or newer.
+
+```sh
+uv sync
+uv run one-ring config init          # writes ~/.config/one-ring/config.toml
+uv run one-ring scan                 # configured directories (default ~/projects)
+uv run one-ring summary
+```
+
+To put `one-ring` on your PATH: `uv tool install --editable .`
+
+## Commands
+
+| Command | Shows |
+|---|---|
+| `scan [PATH...] [--home] [--enricher]` | refresh the index |
+| `summary` | totals |
+| `repos [TEXT] [--dirty] [--unpushed] [--sort activity\|name\|unpushed\|dirty] [-n N]` | repositories |
+| `show REPO` | one repo: branches and worktrees |
+| `branches [REPO] [--unpushed] [--merged\|--unmerged] [-n N]` | local branches, newest first |
+| `worktrees [REPO] [--dirty] [--linked]` | worktrees and their dirty state |
+| `unpushed` | branches and detached HEADs with commits no remote has |
+| `config [show\|init]` | settings |
+| `action NAME` | always refuses; see below |
+
+Every command takes `--json`. `REPO` is a name, path or path suffix. All commands
+except `scan` read the index, so run `scan` for fresh results.
+
+## Configuration
+
+`config init` writes a commented file; [config.example.toml](config.example.toml) is
+the same content. Real settings live only under `$XDG_CONFIG_HOME/one-ring/`. The index
+is `$XDG_DATA_HOME/one-ring/index.db` (mode 0600). `ONE_RING_CONFIG` and `ONE_RING_DB`
+override both. The index describes your repositories: treat it as private.
+
+## Safety
+
+Scanned repositories are treated as untrusted and are never modified.
+
+- Only a short allow-list of read-only git commands can run (`src/one_ring/git.py`).
+- `core.fsmonitor`, hooks, signature verification, network transports, lazy fetch and
+  content filters defined in a repo's own config are switched off.
+- `GIT_OPTIONAL_LOCKS=0`, so `status` never rewrites an index.
+- Credentials in remote URLs are stripped; control characters are removed from
+  branch subjects and names.
+- Delete-merged-branches, prune-worktrees and post-to-Plane are stubs that always
+  refuse. No code performs them.
+
+## What the numbers mean
+
+- **unpushed**: commits not reachable from any remote-tracking ref, as of your last
+  fetch. One Ring never fetches. With no remote, every commit is unpushed.
+- **merged**: the branch tip is contained in the default branch (local or
+  `origin/`). Squash and rebase merges are not detected.
+- **base +/-**: commits ahead of and behind the default branch.
+- **dirty**: staged plus modified plus untracked plus conflicted entries, over all
+  worktrees. An untracked directory counts once.
+
+## Limits
+
+- `node_modules`, `vendor`, `venv`, `target`, `dist`, `build`, `site-packages` and
+  caches are skipped, including any repo inside them.
+- Hidden directories are skipped, except hidden repos (such as `.github`),
+  `.claude/worktrees` and `.worktrees`. Set `include_hidden = true` for everything.
+- Symlinked directories are not followed.
+- If a repo uses its own content filter (for example a repo-local LFS install),
+  files it would normalise can show as modified, because the filter is not run.
+- Changes inside a submodule show on the submodule's entry, not on its parent.
+
+## Development
+
+```sh
+uv run pytest
+```
+
+Tests build temporary repositories under a throwaway HOME and git config.

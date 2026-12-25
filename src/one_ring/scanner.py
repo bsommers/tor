@@ -1,0 +1,259 @@
+"""Turn a git directory into a Repo record. Uses only read-only git commands."""
+
+from __future__ import annotations
+
+import re
+import time
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+from . import git
+from .git import GitError
+from .model import Branch, Repo, Worktree
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def clean(text: str) -> str:
+    """Make repo-controlled text safe to store and print."""
+    text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    return _CONTROL.sub("?", text)
+
+
+def redact_url(url: str) -> str:
+    """Drop credentials embedded in a remote URL."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "(unparseable)"
+    if parts.scheme in ("http", "https", "ssh", "git", "ftp", "ftps"):
+        host = parts.netloc.rsplit("@", 1)[-1]
+        return clean(urlunsplit((parts.scheme, host, parts.path, "", "")))
+    return clean(url)
+
+
+def common_dir(git_entry: Path) -> Path:
+    """Resolve a .git dir, .git file or bare dir to the repo's common git dir."""
+    out = git.run(git_entry, "rev-parse", "--git-common-dir").rstrip("\n")
+    path = Path(out)
+    if not path.is_absolute():
+        # Relative answers are relative to our own cwd, which git did not change.
+        path = Path.cwd() / path
+    return path.resolve()
+
+
+def _count(git_dir: Path, *args: str) -> int:
+    return int(git.run(git_dir, "rev-list", "--count", *args).strip() or 0)
+
+
+def _left_right(git_dir: Path, base: str, tip: str) -> tuple[int, int]:
+    behind, ahead = git.run(git_dir, "rev-list", "--left-right", "--count",
+                            f"{base}...{tip}", "--").split()
+    return int(ahead), int(behind)
+
+
+def parse_status(out: str) -> dict[str, int]:
+    """Count entries from `status --porcelain=v2 -z`."""
+    counts = {"staged": 0, "modified": 0, "untracked": 0, "conflicted": 0}
+    fields = iter(out.split("\0"))
+    for entry in fields:
+        kind = entry[:1]
+        if kind in ("1", "2"):
+            staged, unstaged = entry[2], entry[3]
+            counts["staged"] += staged != "."
+            counts["modified"] += unstaged != "."
+            if kind == "2":
+                next(fields, None)  # rename source path
+        elif kind == "u":
+            counts["conflicted"] += 1
+        elif kind == "?":
+            counts["untracked"] += 1
+    return counts
+
+
+def parse_worktrees(out: str) -> list[dict[str, str]]:
+    records, current = [], {}
+    for item in out.split("\0"):
+        if not item:
+            if current:
+                records.append(current)
+            current = {}
+            continue
+        key, _, value = item.partition(" ")
+        current[key] = value
+    if current:
+        records.append(current)
+    return records
+
+
+def _resolves(git_dir: Path, ref: str) -> bool:
+    try:
+        git.run(git_dir, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}")
+        return True
+    except GitError:
+        return False
+
+
+def _default_refs(git_dir: Path, names: set[str], head_branch: str) -> tuple[str, str, str]:
+    """(default branch name, ref to compare with, remote default ref or '')."""
+    remote_ref = git.run(git_dir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").strip()
+    if remote_ref and not _resolves(git_dir, remote_ref):
+        remote_ref = ""
+    candidates = [remote_ref.removeprefix("refs/remotes/origin/")] if remote_ref else []
+    candidates += ["main", "master", "trunk", "develop"]
+    for name in candidates:
+        if name in names:
+            ref = f"refs/remotes/origin/{name}"
+            if not remote_ref and _resolves(git_dir, ref):
+                remote_ref = ref
+            return name, f"refs/heads/{name}", remote_ref
+    if remote_ref:
+        return remote_ref.removeprefix("refs/remotes/origin/"), remote_ref, remote_ref
+    if head_branch in names:
+        return head_branch, f"refs/heads/{head_branch}", ""
+    return "", "", ""
+
+
+_REF_FORMAT = "%00".join((
+    "%(refname)", "%(objectname)", "%(committerdate:unix)", "%(authorname)",
+    "%(upstream:short)", "%(upstream:track,nobracket)", "%(contents:subject)",
+))
+
+
+def _branches(git_dir: Path, repo: Repo, head_branch: str) -> list[Branch]:
+    out = git.run(git_dir, "for-each-ref", f"--format={_REF_FORMAT}", "refs/heads")
+    rows = [line.split("\0") for line in out.split("\n") if line]
+    raw_names = {r[0].removeprefix("refs/heads/") for r in rows}
+    default, base_ref, remote_ref = _default_refs(git_dir, raw_names, head_branch)
+    repo.default_branch = clean(default)
+    branches = []
+    for ref, sha, ts, author, upstream, track, subject in rows:
+        name = ref.removeprefix("refs/heads/")
+        branch = Branch(
+            name=clean(name), sha=sha, last_commit_ts=int(ts or 0), author=clean(author),
+            subject=clean(subject)[:200], upstream=clean(upstream),
+            upstream_gone=track == "gone", is_default=name == default,
+        )
+        for part in track.split(", "):
+            word, _, number = part.partition(" ")
+            if word in ("ahead", "behind"):
+                setattr(branch, word, int(number))
+        try:
+            branch.unpushed = _count(git_dir, sha, "--not", "--remotes", "--")
+            if base_ref and not branch.is_default:
+                branch.base = clean(base_ref.removeprefix("refs/heads/")
+                                    .removeprefix("refs/remotes/"))
+                branch.base_ahead, branch.base_behind = _left_right(git_dir, base_ref, sha)
+                branch.merged = branch.base_ahead == 0 or bool(
+                    remote_ref and _count(git_dir, sha, f"^{remote_ref}", "--") == 0)
+        except (GitError, ValueError) as exc:
+            repo.errors.append(clean(f"branch {name}: {exc}"))
+        branches.append(branch)
+    return branches
+
+
+def _worktree(record: dict[str, str], path: Path, is_main: bool) -> Worktree:
+    ref = record.get("branch", "")
+    wt = Worktree(
+        path=clean(str(path)), head=record.get("HEAD", ""), is_main=is_main,
+        branch=clean(ref.removeprefix("refs/heads/")), detached="detached" in record,
+        locked="locked" in record, prunable="prunable" in record,
+    )
+    entry = path / ".git"
+    try:
+        if not entry.exists():
+            wt.missing = True
+            return wt
+        # Read config through this worktree: config.worktree can add filters.
+        overrides = git.filter_overrides(git.read_config(entry))
+        out = git.run(entry, "status", "--porcelain=v2", "-z", "--untracked-files=normal",
+                      "--ignore-submodules=dirty", work_tree=path, overrides=overrides)
+        for key, value in parse_status(out).items():
+            setattr(wt, key, value)
+    except (GitError, OSError) as exc:
+        wt.error = clean(str(exc))
+    return wt
+
+
+def scan_repo(git_dir: Path, work_tree: Path | None, source: str = "") -> Repo:
+    """Scan one repository, identified by its common git dir.
+
+    ``work_tree`` is a main worktree seen during discovery; git cannot report it
+    for submodules and separate git dirs, so it is passed in.
+    """
+    config = git.read_config(git_dir)
+    values = {key: value for _, key, value in config}
+    records = parse_worktrees(git.run(git_dir, "worktree", "list", "--porcelain", "-z"))
+    bare = bool(records) and "bare" in records[0]
+
+    main_path: Path | None = None
+    if records and not bare:
+        listed = Path(records[0]["worktree"])
+        if listed.resolve() != git_dir:
+            main_path = listed
+        elif work_tree is not None:
+            main_path = work_tree
+        elif configured := values.get("core.worktree"):
+            main_path = (git_dir / configured).resolve()
+
+    parts = git_dir.parts
+    kind = "bare" if bare else "normal"
+    if not bare and ".git" in parts and "modules" in parts[parts.index(".git") + 1:]:
+        kind = "submodule"
+    path = main_path or git_dir
+    name = path.name
+    if name in (".git", ".bare"):
+        name = path.parent.name
+    repo = Repo(git_dir=clean(str(git_dir)), path=clean(str(path)), name=clean(name),
+                kind=kind, source=source, scanned_at=int(time.time()))
+    repo.shallow = (git_dir / "shallow").exists()
+
+    head_ref = git.run(git_dir, "symbolic-ref", "-q", "HEAD").strip()
+    head_branch = head_ref.removeprefix("refs/heads/")
+    repo.head_branch = clean(head_branch)
+    repo.detached = not head_ref
+
+    remote_names = sorted({k[len("remote."):-len(".url")]
+                           for k in values if k.startswith("remote.") and k.endswith(".url")})
+    repo.remotes = len(remote_names)
+    if remote_names:
+        chosen = "origin" if "origin" in remote_names else remote_names[0]
+        repo.remote_url = redact_url(values[f"remote.{chosen}.url"])
+
+    repo.branches = _branches(git_dir, repo, head_branch)
+    repo.empty = not repo.branches and not _resolves(git_dir, "HEAD")
+
+    detached_heads = []
+    for index, record in enumerate(records):
+        if "bare" in record:
+            continue
+        is_main = index == 0
+        location = main_path if is_main else Path(record["worktree"])
+        if location is None:
+            repo.errors.append("main worktree location unknown")
+            continue
+        wt = _worktree(record, location, is_main)
+        if wt.detached and set(wt.head) - {"0"}:
+            try:
+                wt.unpushed = _count(git_dir, wt.head, "--not", "--remotes", "--")
+                detached_heads.append(wt.head)
+            except GitError as exc:
+                wt.error = clean(str(exc))
+        repo.worktrees.append(wt)
+
+    checked_out = {wt.branch: wt.path for wt in repo.worktrees if wt.branch}
+    for branch in repo.branches:
+        branch.worktree = checked_out.get(branch.name, "")
+
+    try:
+        if not repo.empty:
+            repo.unpushed = _count(git_dir, "--branches", *detached_heads,
+                                   "--not", "--remotes", "--")
+        if _resolves(git_dir, "refs/stash"):
+            repo.stashes = _count(git_dir, "--walk-reflogs", "refs/stash", "--")
+    except GitError as exc:
+        repo.errors.append(clean(str(exc)))
+    repo.errors += [f"worktree {w.path}: {w.error}" for w in repo.worktrees if w.error]
+    repo.dirty = sum(w.dirty for w in repo.worktrees)
+    repo.last_commit_ts = max((b.last_commit_ts for b in repo.branches), default=0)
+    return repo

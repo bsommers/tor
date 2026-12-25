@@ -1,0 +1,27 @@
+# Copy to ~/.config/one-ring/config.toml (or run `one-ring config init`).
+
+[sources]
+# Directories to scan.
+directories = ["~/projects"]
+# true = also scan the whole home folder.
+whole_home = false
+
+[scan]
+# Extra directory names to skip, on top of the built-in list
+# (node_modules, vendor, venv, target, dist, build, ...).
+ignore_extra = []
+# Look inside all hidden directories. When false, only hidden repos (e.g. .github)
+# and agent worktrees (.claude/worktrees, .worktrees) are entered.
+include_hidden = false
+max_depth = 12
+workers = 8
+
+[github]
+# Stored only. Used from phase 2 (PRs and GitHub-only repos).
+users = []                  # e.g. ["your-user"]
+include_member_orgs = true
+extra_owners = []           # e.g. ["your-org"]
+
+[integrations]
+# Attach status / next step from `enricher --json list`, if installed.
+enricher = false

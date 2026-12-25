@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+*.db
+*.db-wal
+*.db-shm
+.env
+# Real settings belong in $XDG_CONFIG_HOME/one-ring/, never in this repo.
+config.toml
+*.local.toml
+# Scan output describes private repositories.
+/output/
