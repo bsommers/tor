@@ -38,10 +38,16 @@ max_depth = 12
 workers = 8
 
 [github]
-# Stored only. Used from phase 2 (PRs and GitHub-only repos).
+# Used by `one-ring sync`. Read-only, through your existing `gh` logins.
 users = []                  # e.g. ["your-user"]
-include_member_orgs = true
+include_member_orgs = true  # also the organizations each user belongs to
 extra_owners = []           # e.g. ["your-org"]
+# Stop querying when fewer than this many API points remain for an account.
+rate_floor = 500
+# Other host names that mean github.com, e.g. SSH aliases from ~/.ssh/config.
+host_aliases = []
+# Which gh login to use for an owner, when the default choice is wrong.
+# accounts = { "your-org" = "your-user" }
 
 [integrations]
 # Attach status / next step from `enricher --json list`, if installed.
@@ -76,6 +82,9 @@ class GitHubSettings:
     users: tuple[str, ...] = ()
     include_member_orgs: bool = True
     extra_owners: tuple[str, ...] = ()
+    rate_floor: int = 500
+    host_aliases: tuple[str, ...] = ()
+    accounts: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -110,6 +119,13 @@ def _typed(table: dict, key: str, default):
     return value
 
 
+def _pairs(table: dict, key: str) -> tuple[tuple[str, str], ...]:
+    value = table.get(key, {})
+    if not isinstance(value, dict) or not all(isinstance(v, str) for v in value.values()):
+        raise ConfigError(f"config '{key}' must be a table of strings")
+    return tuple((k.lower(), v) for k, v in value.items())
+
+
 def load(path: Path | None = None) -> Config:
     path = path or config_path()
     if not path.is_file():
@@ -131,6 +147,9 @@ def load(path: Path | None = None) -> Config:
             users=_strings(gh, "users", ()),
             include_member_orgs=_typed(gh, "include_member_orgs", True),
             extra_owners=_strings(gh, "extra_owners", ()),
+            rate_floor=_typed(gh, "rate_floor", 500),
+            host_aliases=_strings(gh, "host_aliases", ()),
+            accounts=_pairs(gh, "accounts"),
         ),
         enricher=_typed(integ, "enricher", False),
     )

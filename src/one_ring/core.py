@@ -9,7 +9,11 @@ from pathlib import Path
 from . import config as config_mod
 from . import integrations
 from .discover import discover
+from .gh import Gh
+from .github import Syncer, SyncResult
+from .link import clone_remotes, relink
 from .model import Repo
+from .remote_query import GitHubView
 from .scanner import clean, common_dir, ident, scan_repo
 from .store import Store
 
@@ -38,7 +42,7 @@ def repo_dict(repo: Repo, detail: bool = False) -> dict:
         for item, wt in zip(data["worktrees"], repo.worktrees):
             item["dirty"] = wt.dirty
     else:
-        del data["branches"], data["worktrees"]
+        del data["branches"], data["worktrees"], data["remote_list"]
     return data
 
 
@@ -47,7 +51,9 @@ def _within(path: str, root: str | Path) -> bool:
 
 
 class OneRing:
-    def __init__(self, config: config_mod.Config | None = None, db: Path | None = None):
+    def __init__(self, config: config_mod.Config | None = None, db: Path | None = None,
+                 gh: Gh | None = None):
+        self.gh = gh
         self.config = config or config_mod.load()
         self.db_path = db or config_mod.db_path()
 
@@ -126,6 +132,7 @@ class OneRing:
                 and not any(_within(r.path, bad) for bad in unreadable)
             ]
             store.save(repos, gone)
+            relink(store, cfg.github.host_aliases)
             return len(gone)
 
         removed = self._with_store(save)
@@ -135,6 +142,81 @@ class OneRing:
             worktrees=sum(len(r.worktrees) for r in repos),
             removed=removed, errors=errors,
         )
+
+    # GitHub
+
+    def sync(self, *, full: bool = False, owners: tuple[str, ...] = (),
+             progress=lambda _: None) -> SyncResult:
+        """Refresh the GitHub cache with read-only queries."""
+        settings = self.config.github
+        if not (settings.users or settings.extra_owners):
+            raise config_mod.ConfigError(
+                f"no GitHub users or extra_owners configured in {config_mod.config_path()}")
+
+        def work(store: Store) -> SyncResult:
+            keys = {k for r in store.repos()
+                    for k in clone_remotes(r, settings.host_aliases).values()}
+            syncer = Syncer(settings, store, self.gh or Gh(), progress)
+            result = syncer.run(full=full, only=owners, remote_keys=keys)
+            progress("matching local clones")
+            relink(store, settings.host_aliases)
+            return result
+
+        return self._with_store(work)
+
+    def owners(self) -> list[dict]:
+        """Configured users and orgs, with the outcome of their last sync."""
+        return self._with_store(lambda s: s.rows(
+            "SELECT name AS owner, kind, account, status, repo_count AS repos, synced_at, "
+            "attempted_at, error FROM gh_owner ORDER BY login"))
+
+    def _github(self, repo: str, fn) -> list[dict]:
+        """Run ``fn(view, keys, local)``; ``repo`` is 'owner/name' or a local repo."""
+        def work(store: Store):
+            view = GitHubView(store, self.config.github.host_aliases)
+            keys, local = None, False
+            if repo and view.knows(repo.lower()):
+                keys = {repo.lower()}
+            elif repo:
+                keys, local = view.keys_of(self.repo(repo).path), True
+                if not keys:
+                    raise LookupFailed(f"'{repo}' has no GitHub remote")
+            return fn(view, keys, local)
+
+        return self._with_store(work)
+
+    def github_repos(self, *, match: str = "", owner: str = "", uncloned: bool = False,
+                     cloned: bool = False, limit: int = 0) -> list[dict]:
+        """Repositories on GitHub, most recently pushed first."""
+        rows = self._github("", lambda v, k, _: v.repos(k, owner, match, uncloned, cloned))
+        return rows[:limit] if limit > 0 else rows
+
+    def pull_requests(self, *, repo: str = "", owner: str = "", author: str = "",
+                      draft: bool | None = None, limit: int = 0) -> list[dict]:
+        """Open pull requests, most recently updated first, with their local branches."""
+        rows = self._github(repo, lambda v, k, local: v.pull_requests(k, owner, author, draft, local))
+        return rows[:limit] if limit > 0 else rows
+
+    def remote_branches(self, *, repo: str = "", owner: str = "", not_local: bool = False,
+                        limit: int = 0) -> list[dict]:
+        """Branches on GitHub, newest commit first.
+
+        ``not_local`` keeps those of cloned repositories that no local branch matches.
+        """
+        rows = self._github(repo, lambda v, k, _: v.branches(k, owner, not_local))
+        return rows[:limit] if limit > 0 else rows
+
+    def github_summary(self) -> dict:
+        repos = self.github_repos()
+        owners = self.owners()
+        return {
+            "github_repos": len(repos),
+            "github_repos_not_cloned": sum(not r["clones"] for r in repos),
+            "remote_branches": len(self.remote_branches()),
+            "open_pull_requests": len(self.pull_requests()),
+            "owners_not_ok": sum(o["status"] != "ok" for o in owners),
+            "oldest_sync": min((o["synced_at"] for o in owners if o["synced_at"]), default=0),
+        }
 
     # queries
 
@@ -181,8 +263,11 @@ class OneRing:
     def branches(self, *, repo: str = "", unpushed: bool = False, merged: bool | None = None,
                  limit: int = 0) -> list[dict]:
         """Branches across repos, newest commit first."""
+        links = {(x["git_dir"], x["branch"]): x for x in self._with_store(
+            lambda s: s.rows("SELECT * FROM gh_link"))}
         rows = [
-            {"repo": r.name, "repo_path": r.path, **asdict(b)}
+            {"repo": r.name, "repo_path": r.path, **asdict(b),
+             "github": _github_state(links.get((r.git_dir, b.name)))}
             for r in self._selected(repo) for b in r.branches
             if (not unpushed or b.unpushed)
             and (merged is None or (not b.is_default and b.base and b.merged == merged))
@@ -237,7 +322,16 @@ class OneRing:
             "stashes": sum(r.stashes for r in repos),
             "repos_with_errors": sum(bool(r.errors) for r in repos),
             "oldest_scan": min((r.scanned_at for r in repos), default=0),
+            **self.github_summary(),
         }
+
+
+def _github_state(link: dict | None) -> dict | None:
+    """What GitHub had for a local branch at the last sync."""
+    if link is None:
+        return None
+    return {"repo": link["key"], "branch": link["remote_branch"], "state": link["state"],
+            "ahead": link["ahead"], "behind": link["behind"]}
 
 
 def _gitfile_target(entry: Path) -> Path | None:

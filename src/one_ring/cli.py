@@ -16,6 +16,7 @@ from rich.text import Text
 from . import __version__, actions
 from . import config as config_mod
 from .core import REPO_SORTS, LookupFailed, OneRing, repo_dict
+from .gh import GhError
 
 EXIT_USAGE, EXIT_DISABLED = 2, 3
 
@@ -50,7 +51,7 @@ def table(console: Console, columns: list[str], rows: list[list], empty: str) ->
 
 REPO_COLUMNS = ["repo", "head", "dirty", "unpushed", "br", "wt", "age", "flags", "path"]
 BRANCH_COLUMNS = ["repo", "branch", "age", "unpushed", "upstream", "up +/-",
-                  "base +/-", "merged", "subject"]
+                  "base +/-", "merged", "github", "subject"]
 WORKTREE_COLUMNS = ["repo", "head", "kind", "staged", "mod", "untracked", "conflict",
                     "flags", "path"]
 
@@ -72,7 +73,92 @@ def _branch_rows(rows):
              f"+{b['ahead']}/-{b['behind']}" if b["upstream"] and not b["upstream_gone"] else "",
              f"+{b['base_ahead']}/-{b['base_behind']}" if b["base"] else "",
              "default" if b["is_default"] else ("yes" if b["merged"] else ""),
+             _state(b["github"]) if b["github"] else "",
              b["subject"][:60]] for b in rows]
+
+
+def _state(link: dict) -> str:
+    if link["state"] in ("ahead", "behind", "diverged"):
+        counts = [f"+{link['ahead']}" if link["ahead"] else "",
+                  f"-{link['behind']}" if link["behind"] else ""]
+        return f"{link['state']} {'/'.join(filter(None, counts))}"
+    return "" if link["state"] == "unknown" else link["state"]
+
+
+def _local(entries: list[dict]) -> str:
+    return ", ".join(
+        f"{Path(e['path']).name}:{e['branch']}"
+        + ("" if e.get("at_head", True) else " (not at PR head)")
+        + (f" ({_state(e)})" if e.get("state") else "") for e in entries)
+
+
+def run_github(args, ring: OneRing, console: Console, emit) -> int:
+    if args.command == "sync":
+        def progress(message: str) -> None:
+            if not getattr(args, "json", False):
+                print(f"  {message}...", file=sys.stderr)
+
+        result = ring.sync(full=args.full, owners=tuple(args.owner), progress=progress)
+
+        def render():
+            table(console, ["owner", "kind", "account", "status", "repos", "error"],
+                  [[o["owner"], o["kind"], o["account"], o["status"], o["repos"], o["error"]]
+                   for o in result.owners], "no owners")
+            print(f"{result.repos} repos listed; branches refreshed for "
+                  f"{result.branch_repos} repos ({result.branches} branches); "
+                  f"{result.pull_requests} open PRs; {result.queries} queries, "
+                  f"cost {result.cost} points, {result.seconds}s")
+            for rate in result.rate:
+                print(f"  {rate['account']}: {rate['remaining']} points left")
+            for warning in result.warnings:
+                console.print(Text(f"  warning: {warning}"))
+        emit(asdict(result), render)
+        return 0 if any(o["status"] in ("ok", "partial") for o in result.owners) else 1
+
+    synced = ring.owners()
+    if args.command == "owners":
+        emit(synced, lambda: table(
+            console, ["owner", "kind", "account", "status", "repos", "age", "error"],
+            [[o["owner"], o["kind"], o["account"], o["status"], o["repos"],
+              age(o["synced_at"]), o["error"]] for o in synced],
+            "GitHub not synced yet (run: one-ring sync)"))
+        return 0
+    if args.command == "prs":
+        rows = ring.pull_requests(repo=args.repo, owner=args.owner, author=args.author,
+                                  draft=args.draft, limit=args.limit)
+        columns = ["repo", "#", "title", "state", "checks", "age", "local"]
+        cells = [[p["repo"], p["number"], p["title"][:60],
+                  "draft" if p["draft"] else p["review"].replace("_", " ") or "open",
+                  p["checks"], age(p["updated_ts"]), _local(p["local_branches"])]
+                 for p in rows]
+        empty = "no open pull requests in the cache"
+    elif args.command == "remote-branches":
+        rows = ring.remote_branches(repo=args.repo, owner=args.owner,
+                                    not_local=args.not_local, limit=args.limit)
+        columns = ["repo", "branch", "age", "author", "default", "local"]
+        cells = [[b["repo"], b["name"], age(b["committed_ts"]), b["author"],
+                  "yes" if b["is_default"] else "",
+                  _local(b["local_branches"]) or ("" if b["cloned"] else "not cloned")]
+                 for b in rows]
+        empty = "no remote branches in the cache"
+    else:  # github-repos
+        rows = ring.github_repos(match=args.match, owner=args.owner, uncloned=args.uncloned,
+                                 cloned=args.cloned, limit=args.limit)
+        columns = ["repo", "pushed", "br", "PRs", "flags", "clones"]
+        cells = [[r["repo"], age(r["pushed_ts"]), r["branches"], r["open_prs"] or "",
+                  " ".join(k for k in ("private", "fork", "archived") if r[k]),
+                  ", ".join(short(p) for p in r["clones"])] for r in rows]
+        empty = "no GitHub repos in the cache"
+
+    def render():
+        table(console, columns, cells, empty)
+        ok = [o["synced_at"] for o in synced if o["synced_at"]]
+        bad = [o["owner"] for o in synced if o["status"] != "ok"]
+        note = (f"GitHub data is {age(max(ok))} to {age(min(ok))} old" if ok
+                else "GitHub not synced yet (run: one-ring sync)")
+        print(note + (f"; not ok: {', '.join(bad)}" if bad else ""), file=sys.stderr)
+    emit(rows, render)
+    return 0
 
 
 def _worktree_rows(rows):
@@ -121,6 +207,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dirty", action="store_true")
     p.add_argument("--linked", action="store_true", help="only linked worktrees")
     add("unpushed", "work that no remote has")
+    p = add("sync", "fetch repos, branches and open PRs from GitHub (read-only)")
+    p.add_argument("--full", action="store_true", help="relist every repo's branches")
+    p.add_argument("--owner", action="append", default=[], help="only this owner (repeatable)")
+    add("owners", "GitHub users and orgs, with the result of the last sync")
+    p = add("prs", "open pull requests, recently updated first")
+    p.add_argument("repo", nargs="?", default="", help="owner/name, or a local repo")
+    p.add_argument("--owner", default="")
+    p.add_argument("--author", default="")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--draft", dest="draft", action="store_true", default=None)
+    group.add_argument("--ready", dest="draft", action="store_false")
+    p.add_argument("-n", "--limit", type=int, default=0)
+    p = add("remote-branches", "branches on GitHub, newest first")
+    p.add_argument("repo", nargs="?", default="", help="owner/name, or a local repo")
+    p.add_argument("--owner", default="")
+    p.add_argument("--not-local", action="store_true",
+                   help="of cloned repos, branches with no local counterpart")
+    p.add_argument("-n", "--limit", type=int, default=0)
+    p = add("github-repos", "repositories on GitHub and where they are cloned")
+    p.add_argument("match", nargs="?", default="", help="owner/name substring")
+    p.add_argument("--owner", default="")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--uncloned", action="store_true", help="on GitHub only")
+    group.add_argument("--cloned", action="store_true")
+    p.add_argument("-n", "--limit", type=int, default=0)
     p = add("config", "show settings or write a starter config file")
     p.add_argument("action", choices=["show", "init"], nargs="?", default="show")
     p = add("action", "changing actions (all disabled)")
@@ -157,6 +268,8 @@ def run(args, console: Console) -> int:
                 **asdict(ring.config)}
         emit(data, lambda: table(console, ["setting", "value"],
                                  [[k, v] for k, v in data.items()], ""))
+    elif args.command in ("sync", "owners", "prs", "remote-branches", "github-repos"):
+        return run_github(args, ring, console, emit)
     elif args.command == "scan":
         paths = list(args.paths)
         if args.home:
@@ -179,7 +292,7 @@ def run(args, console: Console) -> int:
         totals = ring.summary()
         emit(totals, lambda: table(
             console, ["measure", "value"],
-            [[k, age(v) if k == "oldest_scan" else v] for k, v in totals.items()], ""))
+            [[k, age(v) if k.startswith("oldest_") else v] for k, v in totals.items()], ""))
     elif args.command == "repos":
         repos = ring.repos(dirty=args.dirty, unpushed=args.unpushed, match=args.match,
                            sort=args.sort, limit=args.limit)
@@ -228,6 +341,9 @@ def main(argv: list[str] | None = None) -> int:
     except actions.ActionDisabledError as exc:
         print(exc, file=sys.stderr)
         return EXIT_DISABLED
+    except GhError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except (LookupFailed, config_mod.ConfigError) as exc:
         print(exc, file=sys.stderr)
         return EXIT_USAGE

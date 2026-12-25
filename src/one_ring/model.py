@@ -48,6 +48,12 @@ class Worktree:
 
 
 @dataclass
+class Remote:
+    name: str
+    url: str                      # after insteadOf, credentials removed
+
+
+@dataclass
 class Repo:
     git_dir: str                  # common git dir: the identity of a repo
     path: str                     # main worktree, or the git dir when bare
@@ -71,3 +77,4 @@ class Repo:
     errors: list[str] = field(default_factory=list)
     branches: list[Branch] = field(default_factory=list)
     worktrees: list[Worktree] = field(default_factory=list)
+    remote_list: list[Remote] = field(default_factory=list)

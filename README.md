@@ -3,17 +3,22 @@
 See every git repository, branch and worktree on a machine from one place: what is
 dirty, what was never pushed, what is already merged.
 
-Status: **phase 1** (scanner, index, CLI). See [docs/CHECKPOINT.md](docs/CHECKPOINT.md).
+Status: **phase 2** (scanner, index, GitHub cache, CLI). See [docs/CHECKPOINT.md](docs/CHECKPOINT.md).
 
 ## Quickstart
 
-Needs Python 3.11+, [uv](https://docs.astral.sh/uv/) and git 2.36 or newer.
+Needs Python 3.11+, [uv](https://docs.astral.sh/uv/) and git 2.36 or newer. GitHub features
+also need the [`gh`](https://cli.github.com/) CLI, logged in.
 
 ```sh
 uv sync
 uv run one-ring config init          # writes ~/.config/one-ring/config.toml
 uv run one-ring scan                 # configured directories (default ~/projects)
 uv run one-ring summary
+
+# after setting [github] users in the config, with `gh auth login` done:
+uv run one-ring sync
+uv run one-ring prs
 ```
 
 To put `one-ring` on your PATH: `uv tool install --editable .`
@@ -29,11 +34,37 @@ To put `one-ring` on your PATH: `uv tool install --editable .`
 | `branches [REPO] [--unpushed] [--merged\|--unmerged] [-n N]` | local branches, newest first |
 | `worktrees [REPO] [--dirty] [--linked]` | worktrees and their dirty state |
 | `unpushed` | branches and detached HEADs with commits no remote has |
+| `sync [--full] [--owner NAME]` | refresh the GitHub cache |
+| `owners` | GitHub users and orgs, with the last sync's outcome |
+| `prs [REPO] [--owner] [--author] [--draft\|--ready] [-n N]` | open pull requests and matching local branches |
+| `remote-branches [REPO] [--owner] [--not-local] [-n N]` | branches on GitHub |
+| `github-repos [TEXT] [--owner] [--uncloned\|--cloned] [-n N]` | GitHub repos and where they are cloned |
 | `config [show\|init]` | settings |
 | `action NAME` | always refuses; see below |
 
-Every command takes `--json`. `REPO` is a name, path or path suffix. All commands
-except `scan` read the index, so run `scan` for fresh results.
+Every command takes `--json`. `REPO` is a name, path or path suffix; the GitHub
+commands also accept `owner/name`. Only `scan` and `sync` refresh anything: `scan`
+reads local repos, `sync` queries GitHub. Everything else reads the index.
+
+## GitHub
+
+`sync` covers each configured user, the organizations they belong to, and
+`extra_owners`, using the `gh` login of the same name when there is one. An owner that
+is not found or not accessible is listed as `not_found`; the rest still sync. Branches
+are relisted only for repos that changed, or after a day. Open pull requests are
+refetched every time.
+
+The `github` column of `branches` compares each local branch with GitHub as of the
+last sync:
+
+| State | Meaning |
+|---|---|
+| `same`, `ahead`, `behind`, `diverged` | against the matching GitHub branch |
+| `differs` | GitHub has a commit this clone has not fetched |
+| `local-only` | no branch of that name on GitHub |
+| `gone` | it tracks a GitHub branch that no longer exists |
+| `repo-gone` | a configured owner no longer has that repository |
+| (blank) | not a GitHub remote, or a repo outside the configured owners |
 
 ## Configuration
 
@@ -45,6 +76,12 @@ override both. The index describes your repositories: treat it as private.
 ## Safety
 
 Scanned repositories are treated as untrusted and are never modified.
+GitHub access is read-only.
+
+- Only GraphQL *queries* can be sent (`src/one_ring/gh.py`); the only other `gh`
+  command is `gh auth token`. No fetch, pull or push is ever run.
+- Tokens stay in memory and in the `gh` child's environment. They are not stored or
+  logged.
 
 - Only a short allow-list of read-only git commands can run (`src/one_ring/git.py`).
 - `core.fsmonitor`, hooks, signature verification, network transports, lazy fetch and
@@ -67,6 +104,9 @@ Scanned repositories are treated as untrusted and are never modified.
 
 ## Limits
 
+- GitHub only (not Enterprise hosts). Only open pull requests are cached.
+- Branches that exist only on GitHub have no ahead/behind counts.
+- After a rate limit, that account stops; run `sync` again after the reset.
 - `node_modules`, `vendor`, `venv`, `target`, `dist`, `build`, `site-packages` and
   caches are skipped, including any repo inside them.
 - Hidden directories are skipped, except hidden repos (such as `.github`),
@@ -86,4 +126,5 @@ Scanned repositories are treated as untrusted and are never modified.
 uv run pytest
 ```
 
-Tests build temporary repositories under a throwaway HOME and git config.
+Tests build temporary repositories under a throwaway HOME and git config, and use a
+fake `gh`: they never reach GitHub. Design notes are in [docs/design](docs/design).

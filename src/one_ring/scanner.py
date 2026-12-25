@@ -10,9 +10,11 @@ from urllib.parse import quote_from_bytes, unquote_to_bytes, urlsplit, urlunspli
 
 from . import git
 from .git import GitError
-from .model import Branch, Repo, Worktree
+from .model import Branch, Remote, Repo, Worktree
+from .remotes import apply_insteadof
 
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# Control characters, and the bidirectional overrides that can disguise a name.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
 def clean(text: str) -> str:
@@ -234,8 +236,13 @@ def scan_repo(git_dir: Path, work_tree: Path | None, source: str = "") -> Repo:
                            for k in values if k.startswith("remote.") and k.endswith(".url")})
     repo.remotes = len(remote_names)
     if remote_names:
-        chosen = "origin" if "origin" in remote_names else remote_names[0]
-        repo.remote_url = redact_url(values[f"remote.{chosen}.url"])
+        first: dict[str, str] = {}  # git fetches from the first url of a remote
+        for _, key, value in config:
+            first.setdefault(key, value)
+        urls = {n: redact_url(apply_insteadof(first[f"remote.{n}.url"], config))
+                for n in remote_names}
+        repo.remote_list = [Remote(clean(n), url) for n, url in urls.items()]
+        repo.remote_url = urls["origin" if "origin" in urls else remote_names[0]]
 
     repo.branches = _branches(git_dir, repo, head_branch)
     repo.empty = not repo.branches and not _resolves(git_dir, "HEAD")
