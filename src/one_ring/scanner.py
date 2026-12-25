@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote_from_bytes, unquote_to_bytes, urlsplit, urlunsplit
 
 from . import git
 from .git import GitError
@@ -18,6 +19,22 @@ def clean(text: str) -> str:
     """Make repo-controlled text safe to store and print."""
     text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
     return _CONTROL.sub("?", text)
+
+
+def ident(path: Path | str) -> str:
+    """A repo's identity: the path itself, or a lossless escape of an unprintable one.
+
+    ``clean`` must not be used for identity, because different names can clean alike.
+    """
+    text = str(path)
+    return text if clean(text) == text else "esc:" + quote_from_bytes(os.fsencode(text))
+
+
+def ident_path(value: str) -> Path:
+    """The real path behind an identity."""
+    if value.startswith("esc:"):
+        return Path(os.fsdecode(unquote_to_bytes(value[4:])))
+    return Path(value)
 
 
 def redact_url(url: str) -> str:
@@ -99,16 +116,15 @@ def _default_refs(git_dir: Path, names: set[str], head_branch: str) -> tuple[str
     remote_ref = git.run(git_dir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").strip()
     if remote_ref and not _resolves(git_dir, remote_ref):
         remote_ref = ""
-    candidates = [remote_ref.removeprefix("refs/remotes/origin/")] if remote_ref else []
-    candidates += ["main", "master", "trunk", "develop"]
-    for name in candidates:
+    if remote_ref:  # the remote's answer beats guessing by name
+        name = remote_ref.removeprefix("refs/remotes/origin/")
+        return name, f"refs/heads/{name}" if name in names else remote_ref, remote_ref
+    for name in ("main", "master", "trunk", "develop"):
         if name in names:
             ref = f"refs/remotes/origin/{name}"
-            if not remote_ref and _resolves(git_dir, ref):
+            if _resolves(git_dir, ref):
                 remote_ref = ref
             return name, f"refs/heads/{name}", remote_ref
-    if remote_ref:
-        return remote_ref.removeprefix("refs/remotes/origin/"), remote_ref, remote_ref
     if head_branch in names:
         return head_branch, f"refs/heads/{head_branch}", ""
     return "", "", ""
@@ -152,7 +168,7 @@ def _branches(git_dir: Path, repo: Repo, head_branch: str) -> list[Branch]:
     return branches
 
 
-def _worktree(record: dict[str, str], path: Path, is_main: bool) -> Worktree:
+def _worktree(record: dict[str, str], path: Path, is_main: bool, git_dir: Path) -> Worktree:
     ref = record.get("branch", "")
     wt = Worktree(
         path=clean(str(path)), head=record.get("HEAD", ""), is_main=is_main,
@@ -161,7 +177,8 @@ def _worktree(record: dict[str, str], path: Path, is_main: bool) -> Worktree:
     )
     entry = path / ".git"
     try:
-        if not entry.exists():
+        # The path may since have been reused by an unrelated repository.
+        if not entry.exists() or common_dir(entry) != git_dir:
             wt.missing = True
             return wt
         # Read config through this worktree: config.worktree can add filters.
@@ -204,7 +221,7 @@ def scan_repo(git_dir: Path, work_tree: Path | None, source: str = "") -> Repo:
     name = path.name
     if name in (".git", ".bare"):
         name = path.parent.name
-    repo = Repo(git_dir=clean(str(git_dir)), path=clean(str(path)), name=clean(name),
+    repo = Repo(git_dir=ident(git_dir), path=clean(str(path)), name=clean(name),
                 kind=kind, source=source, scanned_at=int(time.time()))
     repo.shallow = (git_dir / "shallow").exists()
 
@@ -232,7 +249,7 @@ def scan_repo(git_dir: Path, work_tree: Path | None, source: str = "") -> Repo:
         if location is None:
             repo.errors.append("main worktree location unknown")
             continue
-        wt = _worktree(record, location, is_main)
+        wt = _worktree(record, location, is_main, git_dir)
         if wt.detached and set(wt.head) - {"0"}:
             try:
                 wt.unpushed = _count(git_dir, wt.head, "--not", "--remotes", "--")

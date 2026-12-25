@@ -113,13 +113,20 @@ def filter_overrides(config: list[tuple[str, str, str]]) -> dict[str, str]:
     """Blank every content filter that the repo itself defines.
 
     ``git status`` runs clean filters on stat-dirty files, which would execute
-    whatever the repo put in its config. Global and system filters (git-lfs)
-    are the user's own and are left alone.
+    whatever the repo put in its config. Global and system filters are the user's
+    own and are left alone, with one exception: git-lfs runs the programs named by
+    ``lfs.extension.*`` settings, so a repo that defines any gets no LFS filter.
     """
-    out: dict[str, str] = {}
+    drivers = []
     for scope, key, _ in config:
-        if scope in ("local", "worktree") and key.startswith("filter.") and key.count(".") >= 2:
-            driver = key.rsplit(".", 1)[0]
-            out.update({f"{driver}.clean": "", f"{driver}.smudge": "",
-                        f"{driver}.process": "", f"{driver}.required": "false"})
+        if scope not in ("local", "worktree"):
+            continue
+        if key.startswith("filter.") and key.count(".") >= 2:
+            drivers.append(key.rsplit(".", 1)[0])
+        elif key.startswith("lfs.extension."):
+            drivers.append("filter.lfs")
+    out: dict[str, str] = {}
+    for driver in drivers:
+        out.update({f"{driver}.clean": "", f"{driver}.smudge": "",
+                    f"{driver}.process": "", f"{driver}.required": "false"})
     return out

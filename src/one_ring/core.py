@@ -10,7 +10,7 @@ from . import config as config_mod
 from . import integrations
 from .discover import discover
 from .model import Repo
-from .scanner import clean, common_dir, scan_repo
+from .scanner import clean, common_dir, ident, scan_repo
 from .store import Store
 
 REPO_SORTS = ("name", "activity", "unpushed", "dirty")
@@ -76,6 +76,7 @@ class OneRing:
 
         # git dir -> (main worktree seen or None, source root)
         targets: dict[Path, tuple[Path | None, str]] = {}
+        unidentified: list[Path] = []  # entries git could not resolve to a repo
         for root in roots:
             found, walk_errors = discover(root, cfg.ignore, cfg.include_hidden, cfg.max_depth)
             errors += [{"path": clean(p), "error": e} for p, e in walk_errors]
@@ -87,6 +88,7 @@ class OneRing:
                         entry.resolve() == git_dir or _gitfile_target(entry) == git_dir)
                 except Exception as exc:  # one broken repo must not stop the scan
                     errors.append({"path": clean(str(entry)), "error": clean(str(exc))})
+                    unidentified.append(entry)
                     continue
                 previous = targets.get(git_dir)
                 if previous is None or (previous[0] is None and is_main):
@@ -107,13 +109,19 @@ class OneRing:
             if warning := integrations.enricher_annotate(repos):
                 errors.append({"path": "enricher", "error": warning})
 
-        seen = {clean(str(g)) for g in targets}  # includes repos that failed to scan
+        seen = {ident(g) for g in targets}  # includes repos that failed to scan
         unreadable = [e["path"] for e in errors if Path(e["path"]).is_absolute()]
+
+        # An unreadable repo keeps its last record instead of looking deleted.
+        failed_ids = {ident(e.resolve()) for e in unidentified}
+        failed_paths = {clean(str(p)) for e in unidentified for p in (e, e.parent)
+                        if p == e or e.name == ".git"}
 
         def save(store: Store) -> int:
             gone = [
                 r.git_dir for r in store.repos()
-                if r.git_dir not in seen
+                if r.git_dir not in seen and r.git_dir not in failed_ids
+                and failed_paths.isdisjoint([r.path, *(w.path for w in r.worktrees)])
                 and any(_within(r.source, root) or _within(r.path, root) for root in roots)
                 and not any(_within(r.path, bad) for bad in unreadable)
             ]
@@ -149,10 +157,13 @@ class OneRing:
     def repo(self, query: str) -> Repo:
         """Find one repo by path, name or path suffix."""
         repos = self._all()
+        for r in repos:
+            if r.git_dir == query:
+                return r
         as_path = str(Path(query).expanduser().resolve())
         for test in (
             lambda r: as_path in (r.path, r.git_dir)
-            or any(w.path == as_path for w in r.worktrees),
+            or any(w.path == as_path and not w.missing for w in r.worktrees),
             lambda r: r.name == query,
             lambda r: r.path.endswith("/" + query.strip("/")),
         ):

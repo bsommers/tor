@@ -72,8 +72,12 @@ Scanned repositories are treated as untrusted and are never modified.
 - Hidden directories are skipped, except hidden repos (such as `.github`),
   `.claude/worktrees` and `.worktrees`. Set `include_hidden = true` for everything.
 - Symlinked directories are not followed.
-- If a repo uses its own content filter (for example a repo-local LFS install),
-  files it would normalise can show as modified, because the filter is not run.
+- If a repo uses its own content filter (for example a repo-local LFS install) or
+  defines `lfs.extension.*`, the filter is not run, so files it would normalise can
+  show as modified.
+- Your global or system filters (such as git-lfs) do run inside scanned repos. Those
+  programs read the repo's config themselves; One Ring blocks the known LFS extension
+  case, but cannot vouch for every filter.
 - Changes inside a submodule show on the submodule's entry, not on its parent.
 
 ## Development
