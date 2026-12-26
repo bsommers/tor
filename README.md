@@ -2,9 +2,10 @@
 
 See every git repository, branch and worktree on a machine from one place: what is
 dirty, what was never pushed, what is already merged, and which AI coding agent
-worked where.
+worked where. Other AI agents can ask it over MCP.
 
-Status: **phase 3** (scanner, index, GitHub cache, agent activity, CLI). See [docs/CHECKPOINT.md](docs/CHECKPOINT.md).
+Status: **phase 4** (scanner, index, GitHub cache, agent activity, CLI, read-only MCP
+server and HTTP API). See [docs/CHECKPOINT.md](docs/CHECKPOINT.md).
 
 ## Quickstart
 
@@ -44,12 +45,88 @@ To put `one-ring` on your PATH: `uv tool install --editable .`
 | `remote-branches [REPO] [--owner] [--not-local] [-n N]` | branches on GitHub |
 | `github-repos [TEXT] [--owner] [--uncloned\|--cloned] [-n N]` | GitHub repos and where they are cloned |
 | `config [show\|init]` | settings |
+| `mcp` | the MCP server on stdio |
+| `serve [--port N]` | HTTP API and MCP on 127.0.0.1 (default port 47821) |
+| `token [show\|path\|rotate]` | the bearer token of `serve` |
 | `action NAME` | always refuses; see below |
 
 Every command takes `--json`. `REPO` is a name, path or path suffix; the GitHub
 commands also accept `owner/name`. Only `scan`, `sync` and `activity --refresh`
 refresh anything: `scan` reads local repos and agent session stores, `sync` queries
 GitHub. Everything else reads the index.
+
+## MCP server
+
+Read-only, over the index: run `one-ring scan` (and `sync`) to refresh it. One Ring
+never registers itself; run the command for your agent. Use the absolute path of
+`one-ring` (`command -v one-ring`, or `.venv/bin/one-ring` in the checkout).
+
+```sh
+BIN="$(command -v one-ring)"
+claude mcp add --scope user one-ring -- "$BIN" mcp
+codex mcp add one-ring -- "$BIN" mcp
+agy mcp add one-ring -- "$BIN" mcp
+grok mcp add -s user one-ring "$BIN" -- mcp
+opencode mcp add --global one-ring -- "$BIN" mcp
+pi mcp add one-ring -- "$BIN" mcp
+gemini mcp add -s user one-ring "$BIN" mcp     # unverified syntax
+```
+
+Cursor (unverified), in `~/.cursor/mcp.json`:
+
+```json
+{"mcpServers": {"one-ring": {"command": "/absolute/path/to/one-ring", "args": ["mcp"]}}}
+```
+
+The `claude` and `codex` syntax was checked against their `--help`; the others come
+from the [design note](docs/design/phase4-mcp-api.md) and were not run. With several
+Claude config directories, repeat with each `CLAUDE_CONFIG_DIR`.
+
+Over HTTP instead (needs `one-ring serve` running):
+
+```sh
+claude mcp add --scope user --transport http one-ring http://127.0.0.1:47821/mcp \
+  --header "Authorization: Bearer $(one-ring token)"
+export ONE_RING_TOKEN="$(one-ring token)"
+codex mcp add one-ring --url http://127.0.0.1:47821/mcp --bearer-token-env-var ONE_RING_TOKEN
+```
+
+### Tools
+
+| Tool | Answers |
+|---|---|
+| `get_overview` | totals, scan and sync freshness, sessions per agent |
+| `list_repos` | repositories; filter by text, root, owner, dirty, unpushed, open PRs, agent, since |
+| `get_repo` | one repo: worktrees, branches, PRs, recent sessions |
+| `list_branches` | local, GitHub or both; filter by merged, unpushed, stale, agent |
+| `list_worktrees` | worktrees and uncommitted changes |
+| `list_pull_requests` | open PRs; filter by repo, owner, author, draft, checks |
+| `list_activity` | the activity queue: `latest` N or `"all"`, then `sort` |
+
+`latest` picks the newest N sessions after filtering and `sort` orders those;
+`limit` is the page size. Lists return `total` and `next_cursor`; pass the cursor
+back with the same filters. An MCP response holds at most 40,000 characters and 200
+rows per page. Unknown parameters are errors. `detail="full"` adds paths, resume
+commands and commit subjects. No tool returns conversation text, and none changes
+anything. Branch names, PR titles and the like are **untrusted data**; the tool
+descriptions tell the calling agent so.
+
+## HTTP API
+
+`one-ring serve` answers `GET /api/v1/` `overview`, `repos`, `repos/{repo_id}`,
+`branches`, `worktrees`, `pull-requests` and `activity`, with the same parameters as
+the tools (repeat `agent=` for several). Pages hold 100 rows by default, 1000 at
+most. The schema is at `/openapi.json`; errors are `application/problem+json`.
+
+```sh
+curl -H "Authorization: Bearer $(one-ring token)" \
+  "http://127.0.0.1:47821/api/v1/activity?latest=50&sort=repo"
+```
+
+It binds 127.0.0.1 only. Every request, reads included, needs the token
+(`~/.config/one-ring/token`, mode 0600), an expected `Host` header and no foreign
+`Origin`; no CORS headers are sent. The token keeps out web pages and other users,
+not programs running as you.
 
 ## Agent activity
 
@@ -123,6 +200,7 @@ GitHub access is read-only.
 - `core.fsmonitor`, hooks, signature verification, network transports, lazy fetch and
   content filters defined in a repo's own config are switched off.
 - `GIT_OPTIONAL_LOCKS=0`, so `status` never rewrites an index.
+- The MCP and HTTP servers open the index read-only and never run git or `gh`.
 - Credentials in remote URLs are stripped; control characters are removed from
   branch subjects and names.
 - Delete-merged-branches, prune-worktrees and post-to-Plane are stubs that always
@@ -148,6 +226,8 @@ GitHub access is read-only.
   Cursor end times can come from file times. Gemini and Cursor store only a hash of
   the directory, which is resolved against directories One Ring already knows.
 - Deleted directories stay unmapped, except agent worktrees inside an indexed repo.
+- MCP and HTTP results are as old as the last `scan` and `sync`. A cursor walk over a
+  changing index can repeat or skip an entry that moved.
 - GitHub only (not Enterprise hosts). Only open pull requests are cached.
 - Branches that exist only on GitHub have no ahead/behind counts.
 - After a rate limit, that account stops; run `sync` again after the reset.

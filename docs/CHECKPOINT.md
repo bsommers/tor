@@ -2,10 +2,10 @@
 
 ## State
 
-Phases 1 to 3 are complete; phase 3 awaits review. Scanner, SQLite index, GitHub
-cache (repos, branches, open pull requests), matching to local clones, agent activity
-with the latest-N queue, CLI with `--json`, disabled action stubs, tests. The phase 2
-review findings are fixed. Phases 4 to 6 are not started.
+Phases 1 to 4 are complete; phase 4 awaits review. Scanner, SQLite index, GitHub
+cache, agent activity with the latest-N queue, CLI with `--json`, read-only MCP server
+(stdio and HTTP) and HTTP API, disabled action stubs, tests. The review findings of
+phases 2 and 3 are fixed. Phases 5 and 6 are not started.
 
 ## Layout
 
@@ -18,6 +18,8 @@ review findings are fixed. Phases 4 to 6 are not started.
 | `remotes.py`, `link.py` | parse remote URLs; match clones and branches to GitHub |
 | `remote_query.py` | read the GitHub cache |
 | `store.py`, `model.py` | SQLite cache and its records |
+| `query.py` | filtering, sorting, cursors and size caps for API and MCP |
+| `mcp_server.py`, `api.py`, `auth.py` | MCP tools; guarded HTTP app; token |
 | `cli.py` | formatting only |
 | `agents.py` | read-only readers of the agents' session stores |
 | `activity.py` | map sessions to repos and branches; the activity queue |
@@ -44,13 +46,18 @@ review findings are fixed. Phases 4 to 6 are not started.
 - This repository is meant to become public: no real config, scan output or names of
   private repositories are committed.
 
-## Next: phase 4 (after review)
+## Next: phase 5 (after review)
 
-Read-only API and MCP server over `core.OneRing` (`activity`, `agent_summary` and the
-repo, branch and PR queries), then web, TUI, and actions (disabled until approved).
+Web interface, then TUI, and actions (disabled until approved). The web UI needs a
+browser login in place of the bearer header (the design proposes a one-time code).
 
 ## Open points
 
+- The MCP server is not registered in any agent's config; see the README commands.
+- Differences from the phase 4 design: `latest` and `limit` are separate; no `state`
+  or `kind` filters (only open PRs are cached); HTTP "all" is capped at 1000 rows per
+  page and there is no NDJSON; no `[::1]` host (IPv4 bind only).
+- The CLI still filters and sorts through `core`, not `query.py`.
 - Squash and rebase merges are still not detected for local branches: only open pull
   requests are cached.
 - Remote-tracking facts (`unpushed`) are only as fresh as the last fetch; the `github`

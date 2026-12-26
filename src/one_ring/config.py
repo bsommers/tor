@@ -75,10 +75,14 @@ def data_home() -> Path:
     return _xdg("XDG_DATA_HOME", ".local/share")
 
 
+def config_home() -> Path:
+    return _xdg("XDG_CONFIG_HOME", ".config")
+
+
 def config_path() -> Path:
     if env := os.environ.get("ONE_RING_CONFIG"):
         return Path(env).expanduser()
-    return _xdg("XDG_CONFIG_HOME", ".config") / "one-ring" / "config.toml"
+    return config_home() / "one-ring" / "config.toml"
 
 
 def db_path() -> Path:

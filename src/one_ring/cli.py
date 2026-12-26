@@ -21,6 +21,7 @@ from .core import REPO_SORTS, LookupFailed, OneRing, repo_dict
 from .gh import GhError
 
 EXIT_USAGE, EXIT_DISABLED = 2, 3
+DEFAULT_PORT = 47821  # the same as api.DEFAULT_PORT
 
 
 def age(ts: int) -> str:
@@ -306,9 +307,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-n", "--limit", type=int, default=0)
     p = add("config", "show settings or write a starter config file")
     p.add_argument("action", choices=["show", "init"], nargs="?", default="show")
+    add("mcp", "run the read-only MCP server on stdio")
+    p = add("serve", "run the read-only HTTP API and MCP server on 127.0.0.1")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"default {DEFAULT_PORT}")
+    p = add("token", "the bearer token of the HTTP server")
+    p.add_argument("action", choices=["show", "path", "rotate"], nargs="?", default="show")
     p = add("action", "changing actions (all disabled)")
     p.add_argument("name", choices=list(actions.ACTIONS))
     return parser
+
+
+def run_server(args, emit) -> int:
+    # Imported here: the other commands do not need the server libraries.
+    if args.command == "mcp":
+        from . import mcp_server
+        mcp_server.serve_stdio()
+    elif args.command == "serve":
+        from . import api
+        api.serve(args.port)
+    else:
+        from . import auth
+        if args.action == "path":
+            emit({"path": str(auth.token_path())}, lambda: print(auth.token_path()))
+        else:
+            token = auth.rotate() if args.action == "rotate" else auth.ensure()
+            emit({"token": token}, lambda: print(token))
+    return 0
 
 
 def run(args, console: Console) -> int:
@@ -322,6 +346,8 @@ def run(args, console: Console) -> int:
 
     if args.command == "action":
         actions.ACTIONS[args.name]()  # always raises
+    if args.command in ("mcp", "serve", "token"):
+        return run_server(args, emit)
     if args.command == "config" and args.action == "init":
         path = config_mod.config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -427,6 +453,8 @@ def main(argv: list[str] | None = None) -> int:
     except (LookupFailed, config_mod.ConfigError) as exc:
         print(exc, file=sys.stderr)
         return EXIT_USAGE
+    except KeyboardInterrupt:
+        return 130
     except BrokenPipeError:
         sys.stderr.close()
         return 0

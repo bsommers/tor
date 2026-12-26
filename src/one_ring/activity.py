@@ -273,7 +273,8 @@ def _entry(row: dict, end_ts: int, subagents: int) -> dict:
 
 def queue(rows: list[dict], *, limit: int = 25, sort: str = "time", reverse: bool = False,
           agent: str = "", repo: str = "", branch: str = "", unmapped: bool = False,
-          subagents: bool = False) -> list[dict]:
+          subagents: bool = False, repo_path: str = "", only_agents: tuple[str, ...] = (),
+          since: int = 0, until: int = 0) -> list[dict]:
     """The newest ``limit`` sessions by last activity (0 = all), then sorted by ``sort``.
 
     Subagents are folded into their parent unless asked for: the parent counts them
@@ -309,7 +310,10 @@ def queue(rows: list[dict], *, limit: int = 25, sort: str = "time", reverse: boo
         if ((agent and entry["agent"] != agent)
                 or (repo and repo.lower() not in (entry["repo_path"] or entry["cwd"]).lower())
                 or (branch and branch.lower() not in entry["branch"].lower())
-                or (unmapped and entry["mapping"])):
+                or (unmapped and entry["mapping"])
+                or (repo_path and entry["repo_path"] != repo_path)
+                or (only_agents and entry["agent"] not in only_agents)
+                or (since and end < since) or (until and end > until)):
             continue
         out.append(entry)
     out.sort(key=lambda e: (-e["end_ts"], e["agent"], e["session_id"]))

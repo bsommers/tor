@@ -54,13 +54,14 @@ def _within(path: str, root: str | Path) -> bool:
 
 class OneRing:
     def __init__(self, config: config_mod.Config | None = None, db: Path | None = None,
-                 gh: Gh | None = None):
+                 gh: Gh | None = None, readonly: bool = False):
         self.gh = gh
+        self.readonly = readonly
         self.config = config or config_mod.load()
         self.db_path = db or config_mod.db_path()
 
     def _with_store(self, fn):
-        store = Store(self.db_path)
+        store = Store(self.db_path, readonly=self.readonly)
         try:
             return fn(store)
         finally:

@@ -1,5 +1,8 @@
 # One Ring phase 4: read-only MCP + localhost HTTP API (design)
 
+Proposal as written before implementation; for what was built see the README and the
+open points in [../CHECKPOINT.md](../CHECKPOINT.md).
+
 ## 1. Stack (checked 2026-12-25)
 - **MCP:** official `mcp` SDK 2.4.1 (`>=3.11`), pin `mcp>=2.4,<3`. v2 class is `from mcp.server import MCPServer` (not v1 `FastMCP`). Speaks spec 2026-07-28; stdio and Streamable HTTP (no sessions, no GET stream).
 - **Web:** FastAPI 0.168.5 (starlette>=1.6, compatible with mcp's `>=0.27`) + uvicorn. Gives OpenAPI for other agents and the phase 5 UI.

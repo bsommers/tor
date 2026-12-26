@@ -52,8 +52,15 @@ def _load(cls, row: sqlite3.Row):
     return cls(**kwargs)
 
 
+class IndexUnavailable(RuntimeError):
+    """The index cannot be read; only `scan` and `sync` may create or migrate it."""
+
+
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, readonly: bool = False):
+        if readonly:
+            self._open_readonly(path)
+            return
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if not path.exists():
             os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))  # private repo facts
@@ -62,6 +69,22 @@ class Store:
         self.db.execute("PRAGMA foreign_keys = ON")
         self._enable_wal()
         self._migrate()
+
+    def _open_readonly(self, path: Path) -> None:
+        """Never creates, migrates or writes (used by the API and MCP servers)."""
+        if not path.is_file():
+            raise IndexUnavailable("no index yet (run: one-ring scan)")
+        try:
+            self.db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True,
+                                      timeout=10)
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA query_only = ON")
+            version = self._version()
+        except sqlite3.Error as exc:
+            raise IndexUnavailable("the index cannot be read (run: one-ring scan)") from exc
+        if version != SCHEMA_VERSION:
+            self.db.close()
+            raise IndexUnavailable("the index has another schema version (run: one-ring scan)")
 
     def _enable_wal(self) -> None:
         # Switching journal mode does not wait on the busy timeout, so retry.
