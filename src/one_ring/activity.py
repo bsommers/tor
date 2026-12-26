@@ -7,6 +7,7 @@ import os
 import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from typing import Callable
 
 from . import agents, git
 from .agents import Session
@@ -121,7 +122,42 @@ def reflog(worktree: str) -> tuple[list[tuple[int, str]], str]:
     return entries, ref.removeprefix("ref: refs/heads/") if ref.startswith("ref: ") else ""
 
 
-def branch_at(entries: list[tuple[int, str]], current: str, ts: int) -> str:
+def _not_a_branch(worktree: str) -> Callable[[str], bool]:
+    """Whether a checkout target is a tag or a remote ref rather than a local branch."""
+    try:
+        git_dir = _git_dir(Path(worktree))
+        common = git_dir / "commondir" if git_dir else None
+        if common and common.is_file():
+            git_dir = (git_dir / common.read_text(errors="replace").strip()).resolve()
+        packed = git_dir / "packed-refs" if git_dir else None
+        refs = set()
+        if packed and packed.is_file():
+            with packed.open("rb") as handle:
+                text = handle.read(MAX_REFLOG).decode("utf-8", "replace")
+            refs = {line.partition(" ")[2] for line in text.split("\n")}
+        config = (git_dir / "config").read_bytes()[:MAX_REFLOG].decode("utf-8", "replace")
+    except (OSError, AttributeError):
+        return lambda _name: False
+    remotes = set(re.findall(r'^\[remote "(.+)"\]', config, re.M))
+
+    def exists(ref: str) -> bool:
+        try:
+            return ref in refs or (git_dir / ref).is_file()
+        except (OSError, ValueError):
+            return False
+
+    def check(name: str) -> bool:
+        if exists(f"refs/heads/{name}"):
+            return False
+        return (exists(f"refs/tags/{name}") or exists(f"refs/remotes/{name}")
+                or name.startswith(("refs/", "remotes/"))
+                or name.partition("/")[0] in remotes and "/" in name)
+
+    return check
+
+
+def branch_at(entries: list[tuple[int, str]], current: str, ts: int,
+              not_a_branch: Callable[[str], bool] = lambda _name: False) -> str:
     """The branch checked out at ``ts``; '' when the reflog cannot tell."""
     if not entries or entries[0][0] > ts:
         return ""  # the log does not reach back that far
@@ -129,7 +165,11 @@ def branch_at(entries: list[tuple[int, str]], current: str, ts: int) -> str:
     before = [m for t, m in switches if t <= ts]
     after = [m for t, m in switches if t > ts]
     name = before[-1][2] if before else after[0][1] if after else current
-    return "" if name == "HEAD" or _SHA.fullmatch(name) else clean(name)[:255]
+    # Revision syntax (HEAD~1, main^, @{-1}) is never a branch name.
+    if (name == "HEAD" or _SHA.fullmatch(name) or any(c in name for c in "~^:{")
+            or name and not_a_branch(name)):
+        return ""
+    return clean(name)[:255]
 
 
 def map_sessions(sessions: list[Session], repos: list[Repo], extra_dirs: list[str],
@@ -158,8 +198,9 @@ def map_sessions(sessions: list[Session], repos: list[Repo], extra_dirs: list[st
         s.branch_name, s.branch_source = recorded, "recorded" if recorded else ""
         if not recorded and s.worktree and s.end_ts:
             if s.worktree not in logs:
-                logs[s.worktree] = reflog(s.worktree)
-            if name := branch_at(*logs[s.worktree], s.end_ts):
+                logs[s.worktree] = (*reflog(s.worktree), _not_a_branch(s.worktree))
+            entries, current, check = logs[s.worktree]
+            if name := branch_at(entries, current, s.end_ts, check):
                 s.branch_name, s.branch_source = name, "inferred"
 
 
@@ -184,8 +225,10 @@ def index(store: Store, readers: dict, home: Path, repos: list[Repo]) -> AgentRe
         unique: dict[str, Session] = {}
         # A store that could not be read keeps its last records.
         bad = {path for path, _ in found.failed}
-        for s in [*(s for s in mine if s.link in bad), *found.sessions]:
-            if not s.session_id:
+        kept = {s.session_id: s for s in mine if s.link in bad}
+        for s in [*kept.values(), *found.sessions]:
+            # A partial re-read from elsewhere must not replace what was kept.
+            if not s.session_id or (s.session_id in kept and s.link not in bad):
                 continue
             prior = unique.get(s.session_id)
             if prior is None or s.end_ts >= prior.end_ts:
@@ -238,19 +281,31 @@ def queue(rows: list[dict], *, limit: int = 25, sort: str = "time", reverse: boo
     """
     if sort not in SORTS:
         raise ValueError(f"sort must be one of {SORTS}")
-    children: dict[tuple[str, str], list[int]] = {}
+    parents = {(r["agent"], r["session_id"]): r["parent"] for r in rows}
+    below: dict[tuple[str, str], list[int]] = {}  # end times of all descendants
+    nested: set[tuple[str, str]] = set()  # shown only as part of an ancestor
     for row in rows:
-        if row["parent"]:
-            children.setdefault((row["agent"], row["parent"]), []).append(row["end_ts"])
-    present = {(r["agent"], r["session_id"]) for r in rows}
+        agent_name, node = row["agent"], row["session_id"]
+        seen, above = {node}, []
+        while (up := parents.get((agent_name, node))) and (agent_name, up) in parents:
+            if up in seen:  # a cycle has no root: list its members
+                above = []
+                break
+            seen.add(up)
+            above.append((agent_name, up))
+            node = up
+        if above:
+            nested.add((agent_name, row["session_id"]))
+        for ancestor in above:
+            below.setdefault(ancestor, []).append(row["end_ts"])
     out = []
     for row in rows:
-        orphan = (row["agent"], row["parent"]) not in present
-        if row["parent"] and not subagents and not orphan:
+        key_ = (row["agent"], row["session_id"])
+        if key_ in nested and not subagents:
             continue
-        below = children.get((row["agent"], row["session_id"]), [])
-        end = row["end_ts"] if subagents else max([row["end_ts"], *below])
-        entry = _entry(row, end, len(below))
+        under = below.get(key_, [])
+        end = row["end_ts"] if subagents else max([row["end_ts"], *under])
+        entry = _entry(row, end, len(under))
         if ((agent and entry["agent"] != agent)
                 or (repo and repo.lower() not in (entry["repo_path"] or entry["cwd"]).lower())
                 or (branch and branch.lower() not in entry["branch"].lower())

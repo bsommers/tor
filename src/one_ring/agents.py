@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sqlite3
 import stat
 from dataclasses import dataclass, field
@@ -296,9 +297,16 @@ def codex(home: Path, known: Known) -> Found:
         if not isinstance(payload, dict):
             return None
         git = payload.get("git") if isinstance(payload.get("git"), dict) else {}
+        source = payload.get("source") if isinstance(payload.get("source"), dict) else {}
+        spawn = source.get("subagent")
+        spawn = spawn.get("thread_spawn") if isinstance(spawn, dict) else None
+        parent = ident_text(spawn.get("parent_thread_id")) if isinstance(spawn, dict) else ""
+        child = "subagent" in source or payload.get("thread_source") in (
+            "subagent", "guardian_review")
         start = when(payload.get("timestamp") or meta.get("timestamp"))
         return Session(
-            "codex", ident_text(payload.get("id") or payload.get("session_id")), home=where,
+            "codex", ident_text(payload.get("id") or payload.get("session_id")),
+            parent=parent or ("?" if child else ""), home=where,
             cwd=text(payload.get("cwd")), branch=text(git.get("branch"), 255),
             start_ts=start, end_ts=max(start, mtime(path)))
 
@@ -533,7 +541,13 @@ def resume_command(agent: str, session_id: str, parent: str, home: str) -> str:
     if parent or agent not in _RESUME or not _ID.fullmatch(session_id):
         return ""
     command = _RESUME[agent].format(session_id)
-    name = Path(home).name
-    if agent == "claude" and name != ".claude" and re.fullmatch(r"\.claude-[\w.-]+", name):
-        command = f"CLAUDE_CONFIG_DIR=~/{name} {command}"
+    if agent == "claude" and home and Path(home) != Path.home() / ".claude":
+        path = Path(home)
+        if "?" in home or not path.is_absolute():
+            return ""  # the stored name is not the real one
+        if path.parent == Path.home() and re.fullmatch(r"\.?[\w.-]+", path.name):
+            where = f"~/{path.name}"
+        else:
+            where = shlex.quote(home)
+        command = f"CLAUDE_CONFIG_DIR={where} {command}"
     return command

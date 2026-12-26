@@ -595,11 +595,16 @@ class Syncer:
         now = int(time.time())
         for owner in owners:
             login = owner.login.lower()
-            prior = self.store.rows("SELECT synced_at FROM gh_owner WHERE login = ?", (login,))
+            prior = self.store.rows(
+                "SELECT synced_at, account FROM gh_owner WHERE login = ?", (login,))
+            account = owner.keep_account or owner.account
+            if not account and owner.status != "ok" and prior:
+                # A failed lookup must not erase the record the prune guard compares.
+                account = prior[0]["account"]
             synced = now if owner.status == "ok" else (prior[0]["synced_at"] if prior else 0)
             self.store.replace("gh_owner", "login = ?", (login,), [{
                 "login": login, "name": owner.login, "kind": owner.kind,
-                "account": owner.keep_account or owner.account,
+                "account": account,
                 "status": owner.status, "error": owner.error,
                 "synced_at": synced, "attempted_at": now,
                 "repo_count": self.store.rows(  # what the cache holds, even after a failure
