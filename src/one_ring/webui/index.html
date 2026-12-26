@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>One Ring</title>
+<link rel="icon" href="/static/art/ring.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/vendor/framekit/styles.css">
+<link rel="stylesheet" href="/static/themes.css">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/boot.js"></script>
+<script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <p class="brand"><img src="/static/art/ring.svg" alt="" width="32" height="32"> One Ring</p>
+  <nav aria-label="Views">
+    <a href="/">Activity</a>
+    <a href="/repos">Repos</a>
+    <a href="/branches">Branches</a>
+    <a href="/prs">Pull requests</a>
+    <a href="/worktrees">Worktrees</a>
+  </nav>
+  <div class="tools">
+    <label>Theme <select id="theme"><option value="">System</option></select></label>
+    <button type="button" id="refresh">Refresh</button>
+    <button type="button" id="signout">Sign out</button>
+  </div>
+</header>
+<div class="ornament" aria-hidden="true"></div>
+<main id="main" tabindex="-1">
+  <noscript><h1>One Ring</h1><p>The web interface needs JavaScript. The CLI and TUI do not.</p></noscript>
+</main>
+<p id="status" class="hidden-visually" role="status"></p>
+<footer>
+  <p>Read-only: nothing here changes a repository. The themes are fan art of our own; One Ring
+  is not affiliated with or endorsed by the Tolkien Estate, Middle-earth Enterprises or any film studio.</p>
+</footer>
+</body>
+</html>

@@ -2,10 +2,11 @@
 
 ## State
 
-Phases 1 to 4 are complete; phase 4 awaits review. Scanner, SQLite index, GitHub
-cache, agent activity with the latest-N queue, CLI with `--json`, read-only MCP server
-(stdio and HTTP) and HTTP API, disabled action stubs, tests. The review findings of
-phases 2 and 3 are fixed. Phases 5 and 6 are not started.
+Phases 1 to 6 are built: scanner, SQLite index, GitHub cache, agent activity with the
+latest-N queue, CLI with `--json`, read-only MCP server (stdio and HTTP) and HTTP API,
+web interface (phase 5), Textual TUI (phase 6), disabled action stubs, tests. The review
+findings of phases 2, 3, 4 and 6 are fixed. Phase 5 awaits review. Phase 7 (actions) is
+not started: it needs the user's approval.
 
 ## Layout
 
@@ -21,6 +22,8 @@ phases 2 and 3 are fixed. Phases 5 and 6 are not started.
 | `query.py` | filtering, sorting, cursors and size caps for API and MCP |
 | `mcp_server.py`, `api.py`, `auth.py` | MCP tools; guarded HTTP app; token |
 | `cli.py` | formatting only |
+| `web.py`, `web_auth.py`, `webui/` | web routes, login codes and sessions, static page |
+| `tui/`, `themes.py` | terminal interface; theme tokens shared with the web |
 | `agents.py` | read-only readers of the agents' session stores |
 | `activity.py` | map sessions to repos and branches; the activity queue |
 | `actions.py` | refusing stubs |
@@ -46,10 +49,20 @@ phases 2 and 3 are fixed. Phases 5 and 6 are not started.
 - This repository is meant to become public: no real config, scan output or names of
   private repositories are committed.
 
-## Next: phase 5 (after review)
+## Web interface decisions (differences from the phase 5 design note)
 
-Web interface, then TUI, and actions (disabled until approved). The web UI needs a
-browser login in place of the bearer header (the design proposes a one-time code).
+- No React, Vite or Node: hand-written ES modules, so nothing has to be built to install.
+  framekit's framework-agnostic core is vendored and supplies themes and frames.
+- Themes are the four of `themes.py` plus System; no "Illuminated" theme, no web fonts.
+- Login: one-time code from `one-ring web`, traded for a read-only in-memory session.
+- "All" loads 500 rows at a time with a Load more button.
+- Not built: source selector, rescan button, PR and state columns in the queue, custom
+  time ranges, activity kind filter.
+
+## Next
+
+Review of phase 5. Then actions (phase 7), only with approval: POST, preview and
+per-action confirmation.
 
 ## Open points
 
@@ -57,7 +70,8 @@ browser login in place of the bearer header (the design proposes a one-time code
 - Differences from the phase 4 design: `latest` and `limit` are separate; no `state`
   or `kind` filters (only open PRs are cached); HTTP "all" is capped at 1000 rows per
   page and there is no NDJSON; no `[::1]` host (IPv4 bind only).
-- The CLI still filters and sorts through `core`, not `query.py`.
+- The CLI and TUI still filter and sort through `core`, not `query.py`.
+- Web: checked in headless Chrome only; no axe run, screen reader or other browser.
 - Squash and rebase merges are still not detected for local branches: only open pull
   requests are cached.
 - Remote-tracking facts (`unpushed`) are only as fresh as the last fetch; the `github`

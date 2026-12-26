@@ -4,8 +4,9 @@ See every git repository, branch and worktree on a machine from one place: what 
 dirty, what was never pushed, what is already merged, and which AI coding agent
 worked where. Other AI agents can ask it over MCP.
 
-Status: **phase 4** (scanner, index, GitHub cache, agent activity, CLI, read-only MCP
-server and HTTP API). See [docs/CHECKPOINT.md](docs/CHECKPOINT.md).
+Status: **phases 1 to 6** (scanner, index, GitHub cache, agent activity, CLI, read-only
+MCP server and HTTP API, web interface, terminal interface). Version 1 changes nothing.
+See [docs/CHECKPOINT.md](docs/CHECKPOINT.md).
 
 ## Quickstart
 
@@ -46,7 +47,8 @@ To put `one-ring` on your PATH: `uv tool install --editable .`
 | `github-repos [TEXT] [--owner] [--uncloned\|--cloned] [-n N]` | GitHub repos and where they are cloned |
 | `config [show\|init]` | settings |
 | `mcp` | the MCP server on stdio |
-| `serve [--port N]` | HTTP API and MCP on 127.0.0.1 (default port 47821) |
+| `serve [--port N]` | web interface, HTTP API and MCP on 127.0.0.1 (default port 47821) |
+| `web [--port N] [--open]` | a one-time login link for the web interface |
 | `token [show\|path\|rotate]` | the bearer token of `serve` |
 | `tui [--theme NAME]` | terminal interface; see below |
 | `action NAME` | always refuses; see below |
@@ -124,10 +126,35 @@ curl -H "Authorization: Bearer $(one-ring token)" \
   "http://127.0.0.1:47821/api/v1/activity?latest=50&sort=repo"
 ```
 
-It binds 127.0.0.1 only. Every request, reads included, needs the token
+It binds 127.0.0.1 only. Every API and MCP request, reads included, needs the token
 (`~/.config/one-ring/token`, mode 0600), an expected `Host` header and no foreign
 `Origin`; no CORS headers are sent. The token keeps out web pages and other users,
 not programs running as you.
+
+## Web interface
+
+```sh
+uv run one-ring serve          # leave it running
+uv run one-ring web --open     # in another terminal; or open the printed link
+```
+
+Views: the activity queue (latest 25, 50, 100, 500, any number or all, sortable by
+column), repositories and one page per repository, branches, pull requests and
+worktrees. Filters, sort and N are kept in the URL. It shows what the index holds: run
+`scan` and `sync`, then Refresh. Themes: System (light or dark), Mordor, Lord of the
+Rings (bold forest and gold), Light and Dark; the art is our own SVG.
+
+The link carries a one-time code (two minutes, one use) after `#`, which browsers do not
+send to servers. The page trades it for a session token that can only read the API,
+lives 12 hours at most, is kept in the tab's `sessionStorage`, and ends when the server
+restarts or the token is rotated. The bearer token never reaches the browser. A new tab
+opened by hand needs a new link. With `--open` the link is visible in the process list
+until used, so on a shared machine paste it instead.
+
+No Node or build step is needed: the files in `src/one_ring/webui` are served as they
+are, including a vendored copy of [framekit](src/one_ring/webui/vendor/framekit/VENDORED.md)
+(MIT). The page makes no request to any other host and runs under a strict Content
+Security Policy with Trusted Types.
 
 ## Terminal interface
 
@@ -208,7 +235,8 @@ GitHub access is read-only.
 - `core.fsmonitor`, hooks, signature verification, network transports, lazy fetch and
   content filters defined in a repo's own config are switched off.
 - `GIT_OPTIONAL_LOCKS=0`, so `status` never rewrites an index.
-- The MCP and HTTP servers open the index read-only and never run git or `gh`.
+- The MCP server, HTTP server and TUI open the index read-only and never run git or
+  `gh`.
 - Credentials in remote URLs are stripped; control characters are removed from
   branch subjects and names.
 - Delete-merged-branches, prune-worktrees and post-to-Plane are stubs that always
@@ -234,7 +262,10 @@ GitHub access is read-only.
   Cursor end times can come from file times. Gemini and Cursor store only a hash of
   the directory, which is resolved against directories One Ring already knows.
 - Deleted directories stay unmapped, except agent worktrees inside an indexed repo.
-- MCP and HTTP results are as old as the last `scan` and `sync`. A cursor walk over a
+- Web: tested in headless Chrome only, not with Firefox, Safari or a screen reader. A
+  repository page shows at most 20 worktrees and 10 branches, pull requests and
+  sessions. The queue has no pull request or dirty-state columns.
+- MCP, HTTP and web results are as old as the last `scan` and `sync`. A cursor walk over a
   changing index can repeat or skip an entry that moved.
 - GitHub only (not Enterprise hosts). Only open pull requests are cached.
 - Branches that exist only on GitHub have no ahead/behind counts.

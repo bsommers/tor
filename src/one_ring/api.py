@@ -1,7 +1,8 @@
 """Localhost HTTP server: GET-only JSON API and Streamable HTTP MCP at /mcp.
 
 One middleware guards every route (including the mounted MCP app): Host, Origin,
-bearer token, method and body size. It binds 127.0.0.1 and sends no CORS headers.
+credential, method and body size. It binds 127.0.0.1 and sends no CORS headers. The web
+interface's static files need no token; a browser session may only read the API.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from fastapi.responses import Response
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException
 
-from . import __version__, auth, mcp_server, query
+from . import __version__, auth, mcp_server, query, web, web_auth
 from .config import ConfigError
 from .core import OneRing
 from .store import IndexUnavailable
@@ -48,11 +49,23 @@ def problem(status: int, detail: str, title: str) -> Response:
     return Response(body, status, headers, media_type="application/problem+json")
 
 
+HEADERS = (
+    (b"cache-control", b"no-store"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"content-security-policy", web.CSP.encode()),
+    (b"referrer-policy", b"no-referrer"),
+    (b"x-frame-options", b"DENY"),
+    (b"cross-origin-opener-policy", b"same-origin"),
+    (b"cross-origin-resource-policy", b"same-origin"),
+)
+
+
 class Guard:
     """Pure ASGI, so that it also covers mounted apps."""
 
-    def __init__(self, app, port: int):
+    def __init__(self, app, port: int, sessions: web_auth.Sessions | None = None):
         self.app = app
+        self.sessions = sessions or web_auth.Sessions()
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         self.origins = {f"http://{h}" for h in self.hosts}
 
@@ -75,21 +88,38 @@ class Guard:
             return problem(403, "cross-origin requests are refused", "Forbidden")
         if (one(b"sec-fetch-site") or "").lower() == "cross-site":
             return problem(403, "cross-site requests are refused", "Forbidden")
+        path, method = scope["path"], scope["method"]
+        length = one(b"content-length")
+        if length is not None and (not length.isdigit() or int(length) > MAX_BODY):
+            return problem(413, "request body too large", "Content too large")
+        if path in web.PUBLIC and method in ("GET", "HEAD"):
+            return None
+        if path == web.LOGIN:
+            if method != "POST":
+                return problem(405, "only POST here", "Method not allowed")
+            if origin is None:  # browsers always send it with a POST
+                return problem(403, "an Origin header is required", "Forbidden")
+            if (one(b"content-type") or "").partition(";")[0].strip() != "application/json":
+                return problem(415, "JSON only", "Unsupported media type")
+            if length is None or int(length) > web.MAX_LOGIN_BODY:
+                return problem(413, "request body too large", "Content too large")
+            return None
         try:
             token = auth.read()  # per request, so a rotation takes effect at once
         except ConfigError:
             return problem(503, "the server token cannot be read", "Unavailable")
         scheme, _, given = (one(b"authorization") or "").partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(
-                given.strip().encode("latin-1", "replace"), token.encode()):
-            return problem(401, "a bearer token is required (one-ring token show)",
-                           "Unauthorized")
-        allowed = ("POST",) if scope["path"].rstrip("/") == "/mcp" else ("GET", "HEAD")
-        if scope["method"] not in allowed:
+        given = given.strip() if scheme.lower() == "bearer" else ""
+        if not hmac.compare_digest(given.encode("latin-1", "replace"), token.encode()):
+            if not self.sessions.valid(given, token):
+                return problem(401, "a bearer token is required (one-ring token show)",
+                               "Unauthorized")
+            if not (path.startswith("/api/v1/") or path == web.LOGOUT):
+                return problem(403, "a browser session may only read the API", "Forbidden")
+        post = path.rstrip("/") == "/mcp" or path == web.LOGOUT
+        allowed = ("POST",) if post else ("GET", "HEAD")
+        if method not in allowed:
             return problem(405, f"only {' and '.join(allowed)} here", "Method not allowed")
-        length = one(b"content-length")
-        if length is not None and (not length.isdigit() or int(length) > MAX_BODY):
-            return problem(413, "request body too large", "Content too large")
         return None
 
     async def __call__(self, scope, receive, send):
@@ -97,16 +127,14 @@ class Guard:
             return await self.app(scope, receive, send)
         if scope["type"] != "http":
             return  # no websockets
-        if refused := self.refusal(scope):
-            return await refused(scope, receive, send)
-
         async def private(message):
             if message["type"] == "http.response.start":
                 message["headers"] = [*message.get("headers", []),
-                                      (b"cache-control", b"no-store"),
-                                      (b"x-content-type-options", b"nosniff")]
+                                      *HEADERS]
             await send(message)
 
+        if refused := self.refusal(scope):
+            return await refused(scope, receive, private)
         await self.app(scope, receive, private)
 
 
@@ -160,6 +188,8 @@ def build(port: int, ring: OneRing | None = None):
                   lifespan=lifespan, description=query.UNTRUSTED)
     for name, path in ROUTES.items():
         _route(app, ring, name, path)
+    sessions = web_auth.Sessions()
+    web.register(app, sessions)
 
     @app.exception_handler(query.NotFound)
     def not_found(_request, exc):
@@ -188,7 +218,7 @@ def build(port: int, ring: OneRing | None = None):
         return problem(exc.status_code, str(exc.detail), "Error")
 
     app.mount("/", mcp_app)  # serves /mcp; after the API routes
-    return Guard(app, port)
+    return Guard(app, port, sessions)
 
 
 def serve(port: int = DEFAULT_PORT) -> None:
@@ -205,7 +235,8 @@ def serve(port: int = DEFAULT_PORT) -> None:
                             limit_concurrency=32, server_header=False, proxy_headers=False,
                             ws="none")
     print(f"One Ring read-only API on http://{HOST}:{port}/api/v1 and MCP on "
-          f"http://{HOST}:{port}/mcp\nToken: one-ring token show", file=sys.stderr, flush=True)
+          f"http://{HOST}:{port}/mcp\nWeb interface: run `one-ring web` for a login link. "
+          "API token: one-ring token show", file=sys.stderr, flush=True)
     try:
         uvicorn.Server(config).run(sockets=[listener])
     finally:

@@ -1,0 +1,8 @@
+<!-- Original art for One Ring: an interlaced rule. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 18">
+  <g fill="none" stroke="#b08d2e" stroke-width="2">
+    <path d="M0 9C6 1 12 1 18 9s12 8 18 0"/>
+    <path d="M0 9c6 8 12 8 18 0S30 1 36 9"/>
+  </g>
+  <circle cx="18" cy="9" r="2" fill="#b08d2e"/>
+</svg>

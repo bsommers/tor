@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import socket
 import sys
+import webbrowser
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -310,6 +312,9 @@ def build_parser() -> argparse.ArgumentParser:
     add("mcp", "run the read-only MCP server on stdio")
     p = add("serve", "run the read-only HTTP API and MCP server on 127.0.0.1")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"default {DEFAULT_PORT}")
+    p = add("web", "print a one-time login link for the web interface of 'serve'")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"default {DEFAULT_PORT}")
+    p.add_argument("--open", action="store_true", help="also open it in the default browser")
     p = add("token", "the bearer token of the HTTP server")
     p.add_argument("action", choices=["show", "path", "rotate"], nargs="?", default="show")
     p = add("tui", "terminal interface (read-only)")
@@ -327,6 +332,19 @@ def run_server(args, emit) -> int:
     elif args.command == "serve":
         from . import api
         api.serve(args.port)
+    elif args.command == "web":
+        from . import auth, web_auth
+        auth.ensure()
+        url = f"http://127.0.0.1:{args.port}/#code={web_auth.create_code()}"
+        emit({"url": url, "expires_in": web_auth.CODE_TTL}, lambda: print(url))
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            if probe.connect_ex(("127.0.0.1", args.port)):
+                print(f"nothing is listening on port {args.port}; start: one-ring serve",
+                      file=sys.stderr)
+        print(f"the link works once, for {web_auth.CODE_TTL // 60} minutes", file=sys.stderr)
+        if args.open:
+            webbrowser.open(url)
     else:
         from . import auth
         if args.action == "path":
@@ -348,7 +366,7 @@ def run(args, console: Console) -> int:
 
     if args.command == "action":
         actions.ACTIONS[args.name]()  # always raises
-    if args.command in ("mcp", "serve", "token"):
+    if args.command in ("mcp", "serve", "web", "token"):
         return run_server(args, emit)
     if args.command == "config" and args.action == "init":
         path = config_mod.config_path()
