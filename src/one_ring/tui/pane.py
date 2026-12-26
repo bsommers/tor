@@ -268,7 +268,10 @@ class Pane(Vertical):
 
     def action_copy(self) -> None:
         row = self.current() or {}
-        for key in ("url", "resume", "link", "path", "repo_path", "name"):
+        keys = ("url", "resume", "link", "path", "repo_path", "name")
+        if self.view.name == "branches":
+            keys = ("name",)
+        for key in keys:
             if value := clean(str(row.get(key) or "")):
                 self.app.copy_to_clipboard(value)
                 self.say(f"copied: {value}")

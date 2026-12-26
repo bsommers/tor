@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ..cli import _local, _state, age, short, span
-from ..core import OneRing, repo_dict
+from ..core import NoGitHubRemote, OneRing, repo_dict
 from ..scanner import clean
 
 
@@ -116,7 +116,10 @@ def load_branches(ring: OneRing, scope: str) -> Loaded:
 
 
 def load_prs(ring: OneRing, scope: str) -> Loaded:
-    rows = ring.pull_requests(repo=scope)
+    try:
+        rows = ring.pull_requests(repo=scope)
+    except NoGitHubRemote:  # a local-only repo simply has no pull requests
+        rows = []
     for r in rows:
         r["id"] = _key(r["repo"], r["number"])
         r["state"] = "draft" if r["draft"] else r["review"].replace("_", " ") or "open"

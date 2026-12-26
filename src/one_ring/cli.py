@@ -362,11 +362,12 @@ def run(args, console: Console) -> int:
         emit({"written": str(path)}, lambda: print(f"wrote {path}"))
         return 0
 
-    ring = OneRing()
     if args.command == "tui":
         from .tui import run_tui  # imports Textual only when asked for
-        run_tui(ring, theme=args.theme)
-    elif args.command == "config":
+        run_tui(OneRing(readonly=True), theme=args.theme)  # never creates or migrates
+        return 0
+    ring = OneRing()
+    if args.command == "config":
         data = {"config_file": str(config_mod.config_path()), "database": str(ring.db_path),
                 **asdict(ring.config)}
         emit(data, lambda: table(console, ["setting", "value"],

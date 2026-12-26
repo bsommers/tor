@@ -36,6 +36,10 @@ class LookupFailed(LookupError):
     pass
 
 
+class NoGitHubRemote(LookupFailed):
+    pass
+
+
 def repo_dict(repo: Repo, detail: bool = False) -> dict:
     data = asdict(repo)
     data["branch_count"] = len(repo.branches)
@@ -204,7 +208,7 @@ class OneRing:
             elif repo:
                 keys, local = view.keys_of(self.repo(repo).path), True
                 if not keys:
-                    raise LookupFailed(f"'{repo}' has no GitHub remote")
+                    raise NoGitHubRemote(f"'{repo}' has no GitHub remote")
             return fn(view, keys, local)
 
         return self._with_store(work)

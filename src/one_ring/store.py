@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .agents import Session
 from .model import Branch, Remote, Repo, Worktree
+from .scanner import redact_url
 
 SCHEMA_VERSION = 4
 _NESTED = ("branches", "worktrees", "remote_list")
@@ -148,8 +149,17 @@ class Store:
         self.db.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({marks})",
                         list(row.values()))
 
+    def _scrub(self) -> None:
+        """Rewrite stored URLs that an older redaction let through, scanned or not."""
+        for table, column in (("repos", "remote_url"), ("remotes", "url")):
+            for row in self.db.execute(f"SELECT rowid, {column} FROM {table}").fetchall():
+                if (safe := redact_url(row[1])) != row[1]:
+                    self.db.execute(f"UPDATE {table} SET {column} = ? WHERE rowid = ?",
+                                    (safe, row[0]))
+
     def save(self, repos: list[Repo], remove: list[str]) -> None:
         with self.db:
+            self._scrub()
             for git_dir in [*remove, *(r.git_dir for r in repos)]:
                 self.db.execute("DELETE FROM repos WHERE git_dir = ?", (git_dir,))
             for repo in repos:
@@ -168,6 +178,10 @@ class Store:
         for table, attr, cls in _CHILDREN:
             for row in self.db.execute(f"SELECT * FROM {table} ORDER BY rowid"):
                 getattr(out[row["repo"]], attr).append(_load(cls, row))
+        for repo in out.values():  # read-only servers cannot wait for the next scan
+            repo.remote_url = redact_url(repo.remote_url)
+            for remote in repo.remote_list:
+                remote.url = redact_url(remote.url)
         return list(out.values())
 
     # GitHub cache

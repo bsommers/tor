@@ -50,7 +50,8 @@ class Limits:
         self.max_chars, self.all_rows = max_chars, all_rows
 
 
-MCP_LIMITS = Limits(25, 200, MCP_MAX_CHARS, None)
+# An MCP result carries its data twice (text and structured content); budget each copy.
+MCP_LIMITS = Limits(25, 200, MCP_MAX_CHARS // 2, None)
 HTTP_LIMITS = Limits(100, 1000, None, 1000)
 
 
@@ -647,6 +648,7 @@ def get_repo(ring: OneRing, p: RepoParams, limits: Limits) -> RepoDetail:
         totals={"worktrees": len(trees), "branches": len(branches),
                 "pull_requests": len(prs), "activity": len(sessions)},
         indexed_at=index.indexed_at, warnings=index.github_warnings())
+    result.truncated = any(len(getattr(result, n)) < total for n, total in result.totals.items())
     _shrink(result, ("activity", "pull_requests", "branches", "worktrees"), limits)
     return result
 

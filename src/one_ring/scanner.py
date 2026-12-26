@@ -6,7 +6,7 @@ import os
 import re
 import time
 from pathlib import Path
-from urllib.parse import quote_from_bytes, unquote_to_bytes, urlsplit, urlunsplit
+from urllib.parse import quote_from_bytes, unquote_to_bytes
 
 from . import git
 from .git import GitError
@@ -40,14 +40,17 @@ def ident_path(value: str) -> Path:
 
 
 def redact_url(url: str) -> str:
-    """Drop credentials embedded in a remote URL."""
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return "(unparseable)"
-    if parts.scheme in ("http", "https", "ssh", "git", "ftp", "ftps"):
-        host = parts.netloc.rsplit("@", 1)[-1]
-        return clean(urlunsplit((parts.scheme, host, parts.path, "", "")))
+    """Drop credentials embedded in a remote URL. Safe to apply twice."""
+    if "://" in url:
+        head, _, rest = url.rpartition("://")  # also "helper::https://..."
+        authority, slash, path = rest.partition("/")
+        if head.rsplit(":", 1)[-1] != "file":
+            path = re.split(r"[?#]", path, maxsplit=1)[0]
+        url = f"{head}://{authority.rsplit('@', 1)[-1]}{slash}{path}"
+    else:  # scp-like: only a user name is kept, never "user:secret@"
+        match = re.match(r"([^/]*)@(?=[^/@]*:)", url)
+        if match and ":" in match[1]:
+            url = url[match.end():]
     return clean(url)
 
 
