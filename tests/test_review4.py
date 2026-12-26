@@ -65,6 +65,15 @@ def test_redact_url_drops_credentials(url):
     assert SECRET not in out and redact_url(out) == out
 
 
+@pytest.mark.parametrize("url", [
+    f"https://u:{SECRET}@h/x?r=https://y", f"https://h?token={SECRET}", f"https://h#{SECRET}",
+    f"https://h/x?t={SECRET}&r=a://b", f"helper::https://u:{SECRET}@h/x#://",
+])
+def test_redact_url_is_not_fooled_by_queries(url):
+    out = redact_url(url)
+    assert SECRET not in out and redact_url(out) == out and "h" in out
+
+
 def test_redact_url_keeps_ordinary_urls():
     for url in ("git@github.com:o/r.git", "https://github.com/o/r", "/srv/git/a@b:c",
                 "file:///srv/x#1"):

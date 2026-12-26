@@ -41,12 +41,17 @@ def ident_path(value: str) -> Path:
 
 def redact_url(url: str) -> str:
     """Drop credentials embedded in a remote URL. Safe to apply twice."""
-    if "://" in url:
-        head, _, rest = url.rpartition("://")  # also "helper::https://..."
+    # The first "://" after a scheme (or "helper::scheme"); a later one is path or query.
+    if found := re.match(r"([A-Za-z0-9+.:_-]*)://(.*)", url, re.DOTALL):
+        head, rest = found.groups()
         authority, slash, path = rest.partition("/")
+        host = authority.rsplit("@", 1)[-1]
         if head.rsplit(":", 1)[-1] != "file":
+            host, mark, _ = re.sub("[?#]", "?", host).partition("?")
+            if mark:  # "https://host?token=..." : what follows is all query
+                slash = path = ""
             path = re.split(r"[?#]", path, maxsplit=1)[0]
-        url = f"{head}://{authority.rsplit('@', 1)[-1]}{slash}{path}"
+        url = f"{head}://{host}{slash}{path}"
     else:  # scp-like: only a user name is kept, never "user:secret@"
         match = re.match(r"([^/]*)@(?=[^/@]*:)", url)
         if match and ":" in match[1]:

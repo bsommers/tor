@@ -351,6 +351,7 @@ function listView(view) {
   let baseline = null;
 
   function apply(name, value) {
+    if (!filters.isConnected) return; // a pending keystroke of a view already left
     params.delete(name);
     for (const v of [value].flat()) if (v) params.append(name, v);
     remember();
@@ -401,6 +402,7 @@ function listView(view) {
     const mine = ++generation;
     t.node.setAttribute("aria-busy", "true");
     fresh.hidden = true;
+    more.hidden = true; // its cursor belongs to the rows being replaced
     markSort();
     try {
       const [page, latest] = await Promise.all([
@@ -569,6 +571,11 @@ document.addEventListener("click", (event) => {
   route(true);
 });
 window.addEventListener("popstate", () => route());
+// A fragment jump also fires popstate, which would rebuild the view and lose the focus.
+document.querySelector(".skip").addEventListener("click", (event) => {
+  event.preventDefault();
+  main.focus();
+});
 window.addEventListener("hashchange", async () => {
   const ok = await takeCode();
   if (ok === true) route();
