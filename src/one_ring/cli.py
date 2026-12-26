@@ -306,6 +306,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-n", "--limit", type=int, default=0)
     p = add("config", "show settings or write a starter config file")
     p.add_argument("action", choices=["show", "init"], nargs="?", default="show")
+    p = add("tui", "terminal interface (read-only)")
+    p.add_argument("--theme", default="", help="mordor, fellowship, plain-light or plain-dark")
     p = add("action", "changing actions (all disabled)")
     p.add_argument("name", choices=list(actions.ACTIONS))
     return parser
@@ -335,7 +337,10 @@ def run(args, console: Console) -> int:
         return 0
 
     ring = OneRing()
-    if args.command == "config":
+    if args.command == "tui":
+        from .tui import run_tui  # imports Textual only when asked for
+        run_tui(ring, theme=args.theme)
+    elif args.command == "config":
         data = {"config_file": str(config_mod.config_path()), "database": str(ring.db_path),
                 **asdict(ring.config)}
         emit(data, lambda: table(console, ["setting", "value"],

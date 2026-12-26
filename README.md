@@ -44,12 +44,20 @@ To put `one-ring` on your PATH: `uv tool install --editable .`
 | `remote-branches [REPO] [--owner] [--not-local] [-n N]` | branches on GitHub |
 | `github-repos [TEXT] [--owner] [--uncloned\|--cloned] [-n N]` | GitHub repos and where they are cloned |
 | `config [show\|init]` | settings |
+| `tui [--theme NAME]` | terminal interface; see below |
 | `action NAME` | always refuses; see below |
 
 Every command takes `--json`. `REPO` is a name, path or path suffix; the GitHub
 commands also accept `owner/name`. Only `scan`, `sync` and `activity --refresh`
 refresh anything: `scan` reads local repos and agent session stores, `sync` queries
 GitHub. Everything else reads the index.
+
+## Terminal interface
+
+`one-ring tui` shows activity, repos, branches and pull requests from the index (keys
+`1` to `4`; `?` lists the rest). Themes: `mordor`, `fellowship`, `plain-light`,
+`plain-dark` (`t` cycles; the choice and N are remembered). It is read-only and does
+not scan or sync: run those commands, then press `r`.
 
 ## Agent activity
 
