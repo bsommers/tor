@@ -10,9 +10,10 @@ from contextlib import contextmanager
 from dataclasses import fields
 from pathlib import Path
 
+from .agents import Session
 from .model import Branch, Remote, Repo, Worktree
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _NESTED = ("branches", "worktrees", "remote_list")
 _CHILDREN = (("branches", "branches", Branch), ("worktrees", "worktrees", Worktree),
              ("remotes", "remote_list", Remote))
@@ -91,7 +92,10 @@ class Store:
         if self._version() == SCHEMA_VERSION:
             return
         with self._transaction("IMMEDIATE"):  # one migrator at a time, all or nothing
-            if self._version() != SCHEMA_VERSION:
+            if self._version() == 3:  # 4 only adds a table: keep the GitHub cache
+                self._create_agents()
+                self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            elif self._version() != SCHEMA_VERSION:
                 self._create()
 
     def _create(self) -> None:
@@ -106,7 +110,12 @@ class Store:
                 f"CREATE TABLE {table} (repo TEXT NOT NULL REFERENCES repos(git_dir) "
                 f"ON DELETE CASCADE, {', '.join(_columns(cls))})")
             self.db.execute(f"CREATE INDEX {table}_repo ON {table}(repo)")
+        self._create_agents()
         self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _create_agents(self) -> None:
+        self.db.execute("DROP TABLE IF EXISTS agent_session")
+        self.db.execute(f"CREATE TABLE agent_session ({', '.join(_columns(Session))})")
 
     def _insert(self, table: str, record, cls, extra: dict) -> None:
         row = {c: getattr(record, c) for c in _columns(cls)} | extra

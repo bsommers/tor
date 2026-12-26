@@ -49,6 +49,12 @@ host_aliases = []
 # Which gh login to use for an owner, when the default choice is wrong.
 # accounts = { "your-org" = "your-user" }
 
+[agents]
+# Agents whose session stores are not read, e.g. ["gemini"].
+skip = []
+# Claude Code config directories besides ~/.claude and ~/.claude-*.
+claude_dirs = []
+
 [integrations]
 # Attach status / next step from `enricher --json list`, if installed.
 enricher = false
@@ -65,6 +71,10 @@ def _xdg(var: str, fallback: str) -> Path:
     return Path(value) if value.startswith("/") else Path.home() / fallback
 
 
+def data_home() -> Path:
+    return _xdg("XDG_DATA_HOME", ".local/share")
+
+
 def config_path() -> Path:
     if env := os.environ.get("ONE_RING_CONFIG"):
         return Path(env).expanduser()
@@ -74,7 +84,7 @@ def config_path() -> Path:
 def db_path() -> Path:
     if env := os.environ.get("ONE_RING_DB"):
         return Path(env).expanduser()
-    return _xdg("XDG_DATA_HOME", ".local/share") / "one-ring" / "index.db"
+    return data_home() / "one-ring" / "index.db"
 
 
 @dataclass(frozen=True)
@@ -97,6 +107,8 @@ class Config:
     workers: int = 8
     github: GitHubSettings = GitHubSettings()
     enricher: bool = False
+    agents_skip: tuple[str, ...] = ()
+    claude_dirs: tuple[str, ...] = ()
 
     def roots(self) -> list[Path]:
         chosen = [Path(d).expanduser() for d in self.directories]
@@ -136,7 +148,10 @@ def load(path: Path | None = None) -> Config:
         raise ConfigError(f"cannot read {path}: {exc}") from exc
     src, scan = raw.get("sources", {}), raw.get("scan", {})
     gh, integ = raw.get("github", {}), raw.get("integrations", {})
+    agents = raw.get("agents", {})
     return Config(
+        agents_skip=_strings(agents, "skip", ()),
+        claude_dirs=_strings(agents, "claude_dirs", ()),
         directories=_strings(src, "directories", DEFAULT_DIRECTORIES),
         whole_home=_typed(src, "whole_home", False),
         ignore=DEFAULT_IGNORE + _strings(scan, "ignore_extra", ()),

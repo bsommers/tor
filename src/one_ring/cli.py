@@ -15,6 +15,8 @@ from rich.text import Text
 
 from . import __version__, actions
 from . import config as config_mod
+from .activity import SORTS as ACTIVITY_SORTS
+from .agents import AGENTS
 from .core import REPO_SORTS, LookupFailed, OneRing, repo_dict
 from .gh import GhError
 
@@ -47,6 +49,58 @@ def table(console: Console, columns: list[str], rows: list[list], empty: str) ->
         # Text() so repo-controlled strings are never read as Rich markup.
         grid.add_row(*(Text(str(cell)) for cell in row))
     console.print(grid)
+
+
+ACTIVITY_COLUMNS = ["last", "agent", "repo", "branch", "session", "started", "took"]
+
+
+def span(seconds: int) -> str:
+    for size, unit in ((86400, "d"), (3600, "h"), (60, "m")):
+        if seconds >= size:
+            return f"{seconds // size}{unit}"
+    return f"{seconds}s" if seconds else "-"
+
+
+def _activity_rows(entries):
+    return [[age(e["end_ts"]), e["agent"] + (" (sub)" if e["parent"] else ""),
+             e["repo"] or f"(unmapped) {short(e['cwd'])}".rstrip(),
+             e["branch"] + (" (inferred)" if e["branch_source"] == "inferred" else ""),
+             e["session_id"] + (f" +{e['subagents']}" if e["subagents"] else ""),
+             age(e["start_ts"]), span(e["duration"])] for e in entries]
+
+
+def run_agents(args, ring: OneRing, console: Console, emit) -> int:
+    if args.command == "agents":
+        rows = ring.agent_summary()
+        emit(rows, lambda: table(
+            console, ["agent", "sessions", "subagents", "mapped", "unmapped", "br rec",
+                      "br inf", "latest"],
+            [[r["agent"], r["sessions"], r["subagents"], r["mapped"], r["unmapped"],
+              r["branch_recorded"], r["branch_inferred"], age(r["latest_ts"])]
+             for r in rows], "no agents"))
+        return 0
+    if args.refresh:
+        ring.index_agents()
+    entries = ring.activity(
+        limit=0 if args.all else args.limit, sort=args.sort, reverse=args.reverse,
+        agent=args.agent, repo=args.repo, branch=args.branch, unmapped=args.unmapped,
+        subagents=args.subagents)
+
+    def render():
+        columns, rows = ACTIVITY_COLUMNS, _activity_rows(entries)
+        if args.links:
+            columns = [*columns, "resume", "link"]
+            rows = [[*r, e["resume"], short(e["link"])] for r, e in zip(rows, entries)]
+        table(console, columns, rows, "no agent sessions (run: one-ring scan)")
+    emit(entries, render)
+    return 0
+
+
+def _limit(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be 0 (all) or more")
+    return number
 
 
 REPO_COLUMNS = ["repo", "head", "dirty", "unpushed", "br", "wt", "age", "flags", "path"]
@@ -186,7 +240,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--home", action="store_true", help="scan the whole home folder")
     p.add_argument("--enricher", action=argparse.BooleanOptionalAction, default=None,
                    help="attach status from the enricher tool")
+    p.add_argument("--agents", action=argparse.BooleanOptionalAction, default=True,
+                   help="also read AI agent session stores (default: yes)")
     add("summary", "totals over the index")
+    p = add("activity", "latest AI agent sessions: repo, branch, times")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("-n", "--limit", type=_limit, default=25,
+                       help="the newest N by last activity (default 25; 0 = all)")
+    group.add_argument("--all", action="store_true")
+    p.add_argument("--sort", choices=ACTIVITY_SORTS, default="time",
+                   help="order of those N entries")
+    p.add_argument("-r", "--reverse", action="store_true")
+    p.add_argument("--agent", choices=AGENTS, default="")
+    p.add_argument("--repo", default="", help="path substring")
+    p.add_argument("--branch", default="", help="branch substring")
+    p.add_argument("--unmapped", action="store_true", help="only sessions with no repo")
+    p.add_argument("--subagents", action="store_true", help="list subagent sessions too")
+    p.add_argument("--links", action="store_true", help="show resume command and file")
+    p.add_argument("--refresh", action="store_true", help="re-read session stores first")
+    add("agents", "session counts per agent")
     p = add("repos", "list repositories")
     p.add_argument("match", nargs="?", default="", help="path substring")
     p.add_argument("--dirty", action="store_true")
@@ -270,6 +342,8 @@ def run(args, console: Console) -> int:
                                  [[k, v] for k, v in data.items()], ""))
     elif args.command in ("sync", "owners", "prs", "remote-branches", "github-repos"):
         return run_github(args, ring, console, emit)
+    elif args.command in ("activity", "agents"):
+        return run_agents(args, ring, console, emit)
     elif args.command == "scan":
         paths = list(args.paths)
         if args.home:
@@ -277,6 +351,7 @@ def run(args, console: Console) -> int:
         if not as_json:
             print("scanning...", file=sys.stderr)
         result = ring.scan(paths or None, enricher=args.enricher)
+        seen = ring.index_agents() if args.agents else None
 
         def render():
             print(f"{result.repos} repos, {result.branches} branches, "
@@ -286,7 +361,12 @@ def run(args, console: Console) -> int:
                 console.print(Text(f"  {short(error['path'])}: {error['error']}"))
             if len(result.errors) > 20:
                 print(f"  ... {len(result.errors) - 20} more (see --json)")
-        emit(asdict(result), render)
+            if seen:
+                print(f"{seen.sessions} agent sessions indexed; {len(seen.errors)} errors")
+                for error in seen.errors[:10]:
+                    console.print(Text(f"  {error['agent']} {short(error['path'])}: "
+                                       f"{error['error']}"))
+        emit(asdict(result) | ({"agent_index": asdict(seen)} if seen else {}), render)
         return 0 if result.roots else 1
     elif args.command == "summary":
         totals = ring.summary()

@@ -1,9 +1,10 @@
 # One Ring
 
 See every git repository, branch and worktree on a machine from one place: what is
-dirty, what was never pushed, what is already merged.
+dirty, what was never pushed, what is already merged, and which AI coding agent
+worked where.
 
-Status: **phase 2** (scanner, index, GitHub cache, CLI). See [docs/CHECKPOINT.md](docs/CHECKPOINT.md).
+Status: **phase 3** (scanner, index, GitHub cache, agent activity, CLI). See [docs/CHECKPOINT.md](docs/CHECKPOINT.md).
 
 ## Quickstart
 
@@ -15,6 +16,7 @@ uv sync
 uv run one-ring config init          # writes ~/.config/one-ring/config.toml
 uv run one-ring scan                 # configured directories (default ~/projects)
 uv run one-ring summary
+uv run one-ring activity             # the latest 25 agent sessions
 
 # after setting [github] users in the config, with `gh auth login` done:
 uv run one-ring sync
@@ -27,7 +29,9 @@ To put `one-ring` on your PATH: `uv tool install --editable .`
 
 | Command | Shows |
 |---|---|
-| `scan [PATH...] [--home] [--enricher]` | refresh the index |
+| `scan [PATH...] [--home] [--enricher] [--no-agents]` | refresh the index |
+| `activity [-n N\|--all] [--sort COLUMN] [-r] [--refresh]` | agent sessions: the activity queue |
+| `agents` | sessions per agent, mapped and unmapped |
 | `summary` | totals |
 | `repos [TEXT] [--dirty] [--unpushed] [--sort activity\|name\|unpushed\|dirty] [-n N]` | repositories |
 | `show REPO` | one repo: branches and worktrees |
@@ -43,8 +47,40 @@ To put `one-ring` on your PATH: `uv tool install --editable .`
 | `action NAME` | always refuses; see below |
 
 Every command takes `--json`. `REPO` is a name, path or path suffix; the GitHub
-commands also accept `owner/name`. Only `scan` and `sync` refresh anything: `scan`
-reads local repos, `sync` queries GitHub. Everything else reads the index.
+commands also accept `owner/name`. Only `scan`, `sync` and `activity --refresh`
+refresh anything: `scan` reads local repos and agent session stores, `sync` queries
+GitHub. Everything else reads the index.
+
+## Agent activity
+
+`activity` takes the newest N sessions by last activity (`-n`, default 25; `0` or
+`--all` for every one), then orders them by `--sort`: `time` (default), `start`,
+`duration`, `agent`, `repo`, `branch` or `session`. `-r` reverses. Filters (`--agent`,
+`--repo`, `--branch`, `--unmapped`) apply before the newest N are taken. Subagents are
+counted on their parent (`+3`); `--subagents` lists them. `--links` adds the resume
+command and the file holding the session.
+
+| Agent | Read from | Branch recorded by the agent |
+|---|---|---|
+| Claude Code | `~/.claude`, `~/.claude-*` | yes |
+| Codex | `~/.codex` | usually |
+| Antigravity (`agy`) | `~/.gemini/antigravity-cli`, `~/.gemini/antigravity` | no |
+| Cursor agent | `~/.cursor/chats` | no |
+| Grok Build | `~/.grok/sessions` | yes |
+| opencode | `$XDG_DATA_HOME/opencode` | no |
+| pi | `~/.pi/agent/sessions` | no |
+| Gemini CLI | `~/.gemini/tmp` | no |
+| Qwen Code | `~/.qwen/projects` | no |
+
+A missing branch is worked out from the worktree's reflog at the session's last
+activity and shown as `(inferred)`; it is left blank if the reflog cannot tell.
+Sessions whose directory is not in a repository are listed as `(unmapped)`.
+
+Only agent, session and parent ids, directory, branch, times and the location of the
+session are stored. Titles, prompts, messages and credentials are never selected from
+a store or kept. Stores are opened read-only; a SQLite database with an empty
+write-ahead log is opened `immutable`, so nothing is created beside it. With a live
+log it is opened `mode=ro`, which may touch the shared-memory (`-shm`) file.
 
 ## GitHub
 
@@ -104,6 +140,14 @@ GitHub access is read-only.
 
 ## Limits
 
+- Agent store formats are undocumented and can change; a store that cannot be read
+  keeps its last records and is reported.
+- A session is filed under one directory and branch: its latest. An inferred branch
+  is a best guess, and a recorded one is whatever the agent wrote.
+- Antigravity start times come from its transcript; without one, start equals end.
+  Cursor end times can come from file times. Gemini and Cursor store only a hash of
+  the directory, which is resolved against directories One Ring already knows.
+- Deleted directories stay unmapped, except agent worktrees inside an indexed repo.
 - GitHub only (not Enterprise hosts). Only open pull requests are cached.
 - Branches that exist only on GitHub have no ahead/behind counts.
 - After a rate limit, that account stops; run `sync` again after the reset.

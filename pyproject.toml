@@ -1,7 +1,7 @@
 [project]
 name = "one-ring"
 version = "0.1.0"
-description = "Track repos, branches, worktrees and unpushed work across a machine"
+description = "Track repos, branches, worktrees, unpushed work and AI agent sessions across a machine"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["rich>=13"]

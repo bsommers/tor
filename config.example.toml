@@ -28,6 +28,12 @@ host_aliases = []
 # Which gh login to use for an owner, when the default choice is wrong.
 # accounts = { "your-org" = "your-user" }
 
+[agents]
+# Agents whose session stores are not read, e.g. ["gemini"].
+skip = []
+# Claude Code config directories besides ~/.claude and ~/.claude-*.
+claude_dirs = []
+
 [integrations]
 # Attach status / next step from `enricher --json list`, if installed.
 enricher = false

@@ -27,3 +27,14 @@ Notes
 ## Reuse
 An existing local tracker already parses Claude and Antigravity sessions (home
 discovery, path jail, workspace and time normalisers); port those ideas.
+
+## As built (checked against real stores)
+
+- [U] items confirmed: Claude first and last line timestamps; Antigravity transcript
+  `created_at` for the start; the two Antigravity databases overlap (CLI copy wins);
+  opencode `session` and `session_v2` are united by id.
+- Cursor chat folders are named by the MD5 of the working directory, so `meta.json`
+  is not needed for the directory. `store.db` `subagentInfo.parentAgentId` marks
+  subagents. `agent-transcripts` repeats the chats and is not read.
+- Gemini `projectHash` is the SHA-256 of the directory.
+- Qwen Code was added; it writes Claude-like JSONL without a branch.

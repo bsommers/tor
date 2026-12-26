@@ -6,6 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import activity as activity_mod
+from . import agents as agents_mod
 from . import config as config_mod
 from . import integrations
 from .discover import discover
@@ -142,6 +144,27 @@ class OneRing:
             worktrees=sum(len(r.worktrees) for r in repos),
             removed=removed, errors=errors,
         )
+
+    # agent activity
+
+    def index_agents(self) -> activity_mod.AgentResult:
+        """Re-read the agents' session stores (read-only) and map them to repos."""
+        cfg = self.config
+        readers = agents_mod.readers(Path.home(), config_mod.data_home(), cfg.claude_dirs)
+        for name in cfg.agents_skip:
+            readers.pop(name, None)
+        return self._with_store(
+            lambda s: activity_mod.index(s, readers, Path.home(), s.repos()))
+
+    def _sessions(self) -> list[dict]:
+        return self._with_store(lambda s: s.rows("SELECT * FROM agent_session"))
+
+    def activity(self, **options) -> list[dict]:
+        """The activity queue; see activity.queue for the options."""
+        return activity_mod.queue(self._sessions(), **options)
+
+    def agent_summary(self) -> list[dict]:
+        return activity_mod.summarize(self._sessions(), agents_mod.AGENTS)
 
     # GitHub
 
@@ -323,6 +346,7 @@ class OneRing:
             "repos_with_errors": sum(bool(r.errors) for r in repos),
             "oldest_scan": min((r.scanned_at for r in repos), default=0),
             **self.github_summary(),
+            "agent_sessions": sum(not r["parent"] for r in self._sessions()),
         }
 
 

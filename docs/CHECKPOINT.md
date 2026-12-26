@@ -2,9 +2,10 @@
 
 ## State
 
-Phases 1 and 2 are complete; phase 2 awaits review. Scanner, SQLite index, GitHub
-cache (repos, branches, open pull requests), matching to local clones, CLI with
-`--json`, disabled action stubs, tests. Phases 3 to 6 are not started.
+Phases 1 to 3 are complete; phase 3 awaits review. Scanner, SQLite index, GitHub
+cache (repos, branches, open pull requests), matching to local clones, agent activity
+with the latest-N queue, CLI with `--json`, disabled action stubs, tests. The phase 2
+review findings are fixed. Phases 4 to 6 are not started.
 
 ## Layout
 
@@ -18,6 +19,8 @@ cache (repos, branches, open pull requests), matching to local clones, CLI with
 | `remote_query.py` | read the GitHub cache |
 | `store.py`, `model.py` | SQLite cache and its records |
 | `cli.py` | formatting only |
+| `agents.py` | read-only readers of the agents' session stores |
+| `activity.py` | map sessions to repos and branches; the activity queue |
 | `actions.py` | refusing stubs |
 | `integrations.py` | optional `enricher --json` enrichment |
 
@@ -32,13 +35,19 @@ cache (repos, branches, open pull requests), matching to local clones, CLI with
 - GitHub rows are replaced only after a complete listing.
 - GitHub users and orgs have no built-in default; they are set in the local config.
 - `enricher` is optional and off by default.
+- Agent data kept: ids, directory, branch, times, store location. Never text.
+- The queue takes the newest N by last activity, then sorts. Subagents are folded into
+  their parent unless asked for.
+- Schema 4 only adds the session table, so a version 3 index keeps its GitHub cache.
+- A token lookup failure is never treated as "not logged in", and a listing by a
+  different account than last time prunes nothing.
 - This repository is meant to become public: no real config, scan output or names of
   private repositories are committed.
 
-## Next: phase 3 (after review)
+## Next: phase 4 (after review)
 
-Agent activity with a sortable latest-N queue (see `design/phase3-agents.md`), then the
-read-only API and MCP server, web interface, TUI, and actions (disabled until approved).
+Read-only API and MCP server over `core.OneRing` (`activity`, `agent_summary` and the
+repo, branch and PR queries), then web, TUI, and actions (disabled until approved).
 
 ## Open points
 
@@ -49,3 +58,5 @@ read-only API and MCP server, web interface, TUI, and actions (disabled until ap
 - Unverified: whether deleting a branch moves a repo's push time (branches are relisted
   daily in case).
 - git-lfs behaviour is tested with a stand-in filter only.
+- Agents: no resume command for Gemini or Qwen; none of the others was actually run.
+  Cursor projects without a chat folder, Copilot and Aider are not read.
