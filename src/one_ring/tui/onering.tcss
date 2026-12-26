@@ -1,0 +1,14 @@
+/* Theme variables only, so every theme works. */
+Pane { height: 1fr; }
+Pane .filter { margin: 0 1; }
+Pane .status { height: 1; padding: 0 1; color: $secondary; text-overflow: ellipsis; text-wrap: nowrap; }
+Queue { width: 3fr; height: 1fr; border: $ring-border $primary; background: $surface; }
+Pane .detail { width: 1fr; border: $ring-border $secondary; background: $surface; padding: 0 1; }
+Dialog { align: center middle; }
+.dialog {
+    width: 80%; max-width: 90; height: auto; max-height: 80%;
+    border: $ring-border $primary; background: $surface; padding: 1 2;
+}
+.dialog Button { margin-top: 1; }
+.banner { color: $primary; }
+.problem { color: $error; }

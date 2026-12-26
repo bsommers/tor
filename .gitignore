@@ -16,3 +16,4 @@ config.toml
 # Scan output describes private repositories.
 /output/
 /graphify-out/
+.claude/

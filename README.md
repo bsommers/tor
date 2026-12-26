@@ -48,6 +48,7 @@ To put `one-ring` on your PATH: `uv tool install --editable .`
 | `mcp` | the MCP server on stdio |
 | `serve [--port N]` | HTTP API and MCP on 127.0.0.1 (default port 47821) |
 | `token [show\|path\|rotate]` | the bearer token of `serve` |
+| `tui [--theme NAME]` | terminal interface; see below |
 | `action NAME` | always refuses; see below |
 
 Every command takes `--json`. `REPO` is a name, path or path suffix; the GitHub
@@ -127,6 +128,13 @@ It binds 127.0.0.1 only. Every request, reads included, needs the token
 (`~/.config/one-ring/token`, mode 0600), an expected `Host` header and no foreign
 `Origin`; no CORS headers are sent. The token keeps out web pages and other users,
 not programs running as you.
+
+## Terminal interface
+
+`one-ring tui` shows activity, repos, branches and pull requests from the index (keys
+`1` to `4`; `?` lists the rest). Themes: `mordor`, `fellowship`, `plain-light`,
+`plain-dark` (`t` cycles; the choice and N are remembered). It is read-only and does
+not scan or sync: run those commands, then press `r`.
 
 ## Agent activity
 
