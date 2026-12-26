@@ -19,6 +19,7 @@ from .store import Store
 
 MAX_PAGES = 100
 SEARCH_CAP = 1000
+MAX_WINDOWS = 10
 SEARCH_LENGTH = 250
 BATCH = 20
 BRANCH_MAX_AGE = 86400
@@ -59,6 +60,7 @@ class Owner:
     status: str = "pending"      # ok | partial | not_found | error | skipped
     error: str = ""
     repos: int = 0
+    keep_account: str = ""       # the account to keep on record, if this one differs
 
     def degrade(self, reason: str) -> None:
         self.status, self.error = "partial", clean(reason)[:300]
@@ -137,6 +139,7 @@ class Syncer:
     # owners
 
     def _account_for(self, login: str, via: str = "") -> str:
+        """Raises GhError when a token lookup fails: never fall back on a failure."""
         forced = dict(self.settings.accounts).get(login.lower())
         if forced:
             return forced
@@ -156,13 +159,16 @@ class Syncer:
             if not valid_login(login):
                 self.warn(f"ignored invalid owner name '{login}'")
             elif login.lower() not in found:
-                found[login.lower()] = Owner(login, self._account_for(login, via))
+                try:
+                    found[login.lower()] = Owner(login, self._account_for(login, via))
+                except GhError as exc:
+                    found[login.lower()] = Owner(login, status="error", error=_text(exc))
 
         for user in self.settings.users:
             add(user)
         if self.settings.include_member_orgs:
             for user in self.settings.users:
-                if not (valid_login(user) and self.gh.has_login(user)):
+                if not self._logged_in(user):
                     self.complete_owner_list = False
                     self.warn(f"no gh login for {user}: its organizations were not listed")
                     continue
@@ -187,6 +193,15 @@ class Syncer:
         for login in self.settings.extra_owners:
             add(login)
         return list(found.values())
+
+    def _logged_in(self, user: str) -> bool:
+        if not valid_login(user):
+            return False
+        try:
+            return self.gh.has_login(user)
+        except GhError as exc:
+            self.warn(str(exc))
+            return False
 
     # repositories
 
@@ -223,7 +238,7 @@ class Syncer:
     def sweep(self, owner: Owner) -> None:
         self.progress(f"repos of {owner.login}")
         others = [u for u in self.settings.users
-                  if u != owner.account and self.gh.has_login(u)]
+                  if u != owner.account and self._logged_in(u)]
         try:
             for account in [owner.account, *others]:
                 swept = self._sweep_pages(owner, account)
@@ -238,11 +253,19 @@ class Syncer:
             owner.error = _text(exc)
             return
         nodes, problem = swept
+        login = owner.login.lower()
+        # Another account may see less (public only): its listing must not prune.
+        prior = self.store.rows("SELECT account FROM gh_owner WHERE login = ?", (login,))
+        if (prior and prior[0]["account"] and prior[0]["account"] != owner.account
+                and login not in dict(self.settings.accounts)):
+            owner.keep_account = prior[0]["account"]
+            problem = problem or (
+                f"listed as {owner.account or '(active)'}, previously {owner.keep_account}; "
+                f"nothing removed (set [github] accounts to accept)")
         owner.status, owner.repos = "ok", len(nodes)
         if problem:
             owner.degrade(problem)
         rows = [self._repo_row(owner, n) for n in nodes]
-        login = owner.login.lower()
         old = {r["id"]: r for r in self.store.rows(
             "SELECT * FROM gh_repo WHERE lower(owner) = ?", (login,))}
         for row in rows:
@@ -372,10 +395,32 @@ class Syncer:
 
     # pull requests
 
-    def _search(self, query: str, account: str) -> tuple[list[dict], int, bool]:
-        """(PR nodes, total matching, complete)."""
+    def _search(self, query: str, account: str, window: bool = True
+                ) -> tuple[list[dict], int, bool]:
+        """(PR nodes, total matching, complete).
+
+        One search returns at most SEARCH_CAP results; with ``window`` the rest is
+        read by repeating it for ever older update times, so closed PRs can be pruned.
+        """
+        found: dict[str, dict] = {}
+        total, cutoff = 0, ""
+        for attempt in range(MAX_WINDOWS):
+            text = f"{query} updated:<={cutoff}" if cutoff else query
+            nodes, count, complete = self._search_window(text, account)
+            total = total or count
+            before = len(found)
+            found |= {n.get("url") or f"{n['number']}": n for n in nodes}
+            if complete or count <= SEARCH_CAP or not window:
+                return list(found.values()), total, complete
+            times = [n.get("updatedAt") for n in nodes if epoch(n.get("updatedAt"))]
+            if len(found) == before or not times:
+                break
+            cutoff = min(times, key=epoch)
+        return list(found.values()), total, False
+
+    def _search_window(self, query: str, account: str) -> tuple[list[dict], int, bool]:
         nodes, after, total = [], None, 0
-        for _ in range(SEARCH_CAP // 100):
+        for _ in range(-(-SEARCH_CAP // 100)):
             data, errors = self.session.query(
                 SEARCH_QUERY, account, {"q": query} | ({"after": after} if after else {}))
             page = data.get("search") or {}
@@ -446,7 +491,8 @@ class Syncer:
             group = queue.pop(0)
             self.progress(f"open pull requests of {', '.join(o.login for o in group)}")
             try:
-                nodes, total, complete = self._search(self._search_text(group), group[0].account)
+                nodes, total, complete = self._search(
+                    self._search_text(group), group[0].account, window=len(group) == 1)
             except GhError as exc:
                 for owner in group:
                     owner.degrade(f"pull requests: {exc}")
@@ -458,14 +504,16 @@ class Syncer:
             for owner in group:
                 login = owner.login.lower()
                 mine = [r for r in rows if r["owner"].lower() == login]
-                if complete:
+                if complete and not owner.keep_account:
                     self.store.replace("gh_pr", "lower(owner) = ?", (login,), mine)
                 else:
                     owner.degrade("pull request listing incomplete")
                     self._upsert_prs(mine)
-        self._authored(authors, {o.login.lower() for o in owners}, now)
+        live = {o.login.lower() for o in owners}
+        known = {r["login"] for r in self.store.rows("SELECT login FROM gh_owner")}
+        self._authored(authors, live, (known | self.configured) - live, now)
 
-    def _authored(self, authors: list[str], owned: set[str], now: int) -> None:
+    def _authored(self, authors: list[str], live: set[str], failed: set[str], now: int) -> None:
         """Open pull requests the users have on other people's repositories."""
         for account in authors:
             self.progress(f"open pull requests by {account}")
@@ -476,8 +524,14 @@ class Syncer:
                 self.warn(f"pull requests by {account}: {exc}")
                 continue
             found_by = f"author:{account.lower()}"
-            rows = [r for r in (self._pr_row(n, found_by, now) for n in nodes)
-                    if r["owner"].lower() not in owned]
+            rows = []
+            for row in (self._pr_row(n, found_by, now) for n in nodes):
+                owner = row["owner"].lower()
+                if owner in live:
+                    continue  # the owner search covers it
+                if owner in failed:
+                    row["found_by"] = "owner"  # so removing the owner purges it
+                rows.append(row)
             if complete:
                 self.store.replace("gh_pr", "found_by = ?", (found_by,), [])
             self._upsert_prs(rows)
@@ -489,7 +543,9 @@ class Syncer:
         known = {r["key"] for r in self.store.rows("SELECT key FROM gh_repo")}
         # A name that exists again is no longer an alias.
         self.store.replace("gh_alias", "old IN (SELECT key FROM gh_repo)", (), [])
-        done = {r["old"] for r in self.store.rows("SELECT old FROM gh_alias")}
+        # Only a target that still exists is final: one renamed again, or "gone", is
+        # asked about again.
+        done = {r["old"] for r in self.store.rows("SELECT * FROM gh_alias") if r["new"] in known}
         query = (f"query($o: String!, $n: String!) {{ {_RATE} "
                  f"repository(owner: $o, name: $n) {{ nameWithOwner }} }}")
         for key in sorted(keys - known - done):
@@ -497,12 +553,15 @@ class Syncer:
             if login not in accounts:
                 continue
             try:
-                data, _ = self.session.query(query, accounts[login], {"o": login, "n": name})
+                data, errors = self.session.query(
+                    query, accounts[login], {"o": login, "n": name})
             except GhError as exc:
                 if exc.kind == "rate":
                     return
                 continue
             found = _text((data.get("repository") or {}).get("nameWithOwner")).lower()
+            if not found and not (errors and all(e.get("type") == "NOT_FOUND" for e in errors)):
+                continue  # only an explicit "not found" means the repo is gone
             self.store.replace("gh_alias", "old = ?", (key,), [{"old": key, "new": found}])
 
     # the whole run
@@ -511,6 +570,9 @@ class Syncer:
             remote_keys: set[str] | None = None) -> SyncResult:
         start = time.monotonic()
         owners = self.owners()
+        self.configured = {o.login.lower() for o in owners}
+        if not only:
+            self._forget_authors()
         if only:
             wanted = {o.lower() for o in only}
             for name in sorted(wanted - {o.login.lower() for o in owners}):
@@ -519,13 +581,13 @@ class Syncer:
         elif self.complete_owner_list:
             self._forget({o.login.lower() for o in owners})
         for owner in owners:
-            self.sweep(owner)
+            if owner.status == "pending":
+                self.sweep(owner)
         live = [o for o in owners if o.status in ("ok", "partial")]
         for owner in live:
             self.branches(owner, full)
         # A partial run cannot tell which PRs are on other people's repositories.
-        authors = [] if only else [u for u in self.settings.users
-                                   if valid_login(u) and self.gh.has_login(u)]
+        authors = [] if only else [u for u in self.settings.users if self._logged_in(u)]
         self.pull_requests(live, authors)
         self.resolve_aliases(remote_keys or set(),
                              {o.login.lower(): o.account for o in live})
@@ -537,7 +599,8 @@ class Syncer:
             synced = now if owner.status == "ok" else (prior[0]["synced_at"] if prior else 0)
             self.store.replace("gh_owner", "login = ?", (login,), [{
                 "login": login, "name": owner.login, "kind": owner.kind,
-                "account": owner.account, "status": owner.status, "error": owner.error,
+                "account": owner.keep_account or owner.account,
+                "status": owner.status, "error": owner.error,
                 "synced_at": synced, "attempted_at": now,
                 "repo_count": self.store.rows(  # what the cache holds, even after a failure
                     "SELECT count(*) n FROM gh_repo WHERE lower(owner) = ?", (login,))[0]["n"]}])
@@ -548,6 +611,14 @@ class Syncer:
         self.result.rate = list(self.session.rate.values())
         self.result.seconds = round(time.monotonic() - start, 1)
         return self.result
+
+    def _forget_authors(self) -> None:
+        """Drop PRs found through a user who is no longer configured."""
+        wanted = {f"author:{u.lower()}" for u in self.settings.users}
+        for row in self.store.rows(
+                "SELECT DISTINCT found_by FROM gh_pr WHERE found_by != 'owner'"):
+            if row["found_by"] not in wanted:
+                self.store.replace("gh_pr", "found_by = ?", (row["found_by"],), [])
 
     def _forget(self, configured: set[str]) -> None:
         """Drop cached data of owners that are no longer configured."""

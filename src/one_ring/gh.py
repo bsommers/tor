@@ -70,16 +70,23 @@ class Gh:
         self._tokens: dict[str, str] = {}
 
     def token(self, account: str) -> str:
-        """The stored token of a logged-in account; raises GhError if there is none."""
+        """The stored token of a logged-in account.
+
+        Raises GhError of kind 'login' only when gh says there is no such login; any
+        other failure is 'error', so it is never mistaken for a logged-out account.
+        """
         if not valid_login(account):
             raise GhError("not a valid GitHub login", "login")
         if account not in self._tokens:
-            code, out, _ = self._run(
+            code, out, err = self._run(
                 ["gh", "auth", "token", "--hostname", HOST, "--user", account], {})
             if code == 127:
                 raise GhError("gh is not installed")
             if code != 0 or not out.strip():
-                raise GhError(f"no gh login for {account} (run: gh auth login)", "login")
+                if "no oauth token" in err.lower():
+                    raise GhError(f"no gh login for {account} (run: gh auth login)", "login")
+                raise GhError(f"cannot read the gh token of {account}: "
+                              f"{scrub(err) or f'exit {code}'}")
             self._tokens[account] = out.strip()
         return self._tokens[account]
 
@@ -121,7 +128,7 @@ class Gh:
         # Partial data is usable; a response of only nulls is only usable when the
         # errors all say "not found".
         if isinstance(data, dict) and not limited and (
-                any(v is not None for v in data.values())
+                any(v is not None for k, v in data.items() if k != "rateLimit")
                 or all(e.get("type") == "NOT_FOUND" for e in errors) and (errors or code == 0)):
             return data, errors
         if limited:

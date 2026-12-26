@@ -13,9 +13,10 @@ def repo(full, branches=None, *, pushed="2030-01-01T00:00:00Z", prs=0):
             "pushed": pushed, "prs": prs}
 
 
-def pr(full, number, head, oid="1" * 40, *, author="alice", head_repo=None, title="change"):
+def pr(full, number, head, oid="1" * 40, *, author="alice", head_repo=None, title="change",
+       updated="2030-01-02T00:00:00Z"):
     return {"full": full, "number": number, "head": head, "oid": oid, "author": author,
-            "head_repo": head_repo or full, "title": title}
+            "head_repo": head_repo or full, "title": title, "updated": updated}
 
 
 class FakeGitHub:
@@ -28,13 +29,18 @@ class FakeGitHub:
         self.renamed: dict[str, str] = {}
         self.page_size = 2
         self.remaining = 5000
+        self.token_errors: dict[str, str] = {}  # user -> stderr of a failing lookup
+        self.cap = 0                  # search result limit; 0 = none
         self.fail = {}                # substring of the query or variables -> response
         self.calls: list[tuple[list[str], dict]] = []
 
     def __call__(self, argv, env):
         self.calls.append((list(argv), dict(env)))
         if argv[:3] == ["gh", "auth", "token"]:
-            token = self.tokens.get(argv[argv.index("--user") + 1])
+            user = argv[argv.index("--user") + 1]
+            if user in self.token_errors:
+                return (1, "", self.token_errors[user])
+            token = self.tokens.get(user)
             return (0, token + "\n", "") if token else (1, "", "no oauth token")
         assert argv[:3] == ["gh", "api", "graphql"], argv
         fields = dict(a.split("=", 1) for a, flag in zip(argv[1:], argv) if flag == "-f")
@@ -76,7 +82,10 @@ class FakeGitHub:
             author = next((w[7:] for w in words if w.startswith("author:")), "")
             found = [p for p in self.prs
                      if (p["author"] == author if author else p["full"].split("/")[0] in scope)]
-            nodes, info = self._page(found, fields.get("after"))
+            until = next((w[10:] for w in words if w.startswith("updated:<=")), "")
+            found = [p for p in found if not until or p["updated"] <= until]
+            found.sort(key=lambda p: p["updated"], reverse=True)
+            nodes, info = self._page(found[:self.cap or None], fields.get("after"))
             return {"search": {"issueCount": len(found), "pageInfo": info,
                                "nodes": [self._pr(p) for p in nodes]}}, []
         if "nameWithOwner } }" in query:
@@ -119,7 +128,7 @@ class FakeGitHub:
     def _pr(self, p):
         return {"number": p["number"], "title": p["title"], "isDraft": False,
                 "url": f"https://github.com/{p['full']}/pull/{p['number']}",
-                "createdAt": "2030-01-01T00:00:00Z", "updatedAt": "2030-01-02T00:00:00Z",
+                "createdAt": "2030-01-01T00:00:00Z", "updatedAt": p["updated"],
                 "reviewDecision": None, "mergeable": "MERGEABLE",
                 "headRefName": p["head"], "headRefOid": p["oid"], "baseRefName": "main",
                 "author": {"login": p["author"]},

@@ -60,6 +60,12 @@ def link_repo(repo: Repo, aliases: tuple[str, ...], renamed: dict[str, str],
         tracked = bool(remote)
         if not tracked:
             remote, target = fallback, branch.name
+        elif target != branch.name and target == repo.default_branch:
+            # `checkout -b x origin/main` then `push origin x` leaves main as upstream.
+            for other in dict.fromkeys((remote, fallback)):
+                if branch.name in heads.get(remotes.get(other), {}):
+                    remote, target = other, branch.name
+                    break
         key = remotes.get(remote)
         if key is None:
             continue  # tracks a remote that is not on GitHub
