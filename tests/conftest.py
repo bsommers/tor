@@ -16,7 +16,7 @@ def isolated(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     for key in list(os.environ):
-        if key.startswith(("GIT_", "ONE_RING_", "XDG_", "ENRICHER_")):
+        if key.startswith(("GIT_", "ONE_RING_", "XDG_")):
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "config"))

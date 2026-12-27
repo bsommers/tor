@@ -22,7 +22,7 @@ def indexed(root, ring) -> OneRing:
     repo = make_repo(root / "alpha")
     for n in range(12):
         git(repo, "branch", f"b{n:02d}")
-    ring.scan([root], enricher=False)
+    ring.scan([root], enrich=False)
     add_sessions(ring, [session(n, str(repo), "main") for n in range(1, 301)])
     return ring
 
@@ -82,7 +82,7 @@ def test_redact_url_keeps_ordinary_urls():
 
 def test_stored_credentials_are_hidden_and_then_scrubbed(root, ring):
     make_repo(root / "alpha")
-    ring.scan([root], enricher=False)
+    ring.scan([root], enrich=False)
     leaked = f"git+https://u:{SECRET}@h/x"
     ring._with_store(lambda s: (s.db.execute("UPDATE repos SET remote_url = ?", (leaked,)),
                                 s.db.commit()))

@@ -15,15 +15,15 @@ DEFAULT_IGNORE = (
     "node_modules", "vendor", "venv", ".venv", "__pycache__", "site-packages",
     "target", "dist", "build", ".cache", ".tox",
 )
-DEFAULT_DIRECTORIES = ("~/projects",)
+DEFAULT_DIRECTORIES: tuple[str, ...] = ()  # none set: the current directory
 
 # Written by `config init`. Placeholders only; config.example.toml is a copy.
 TEMPLATE = """\
 # Copy to ~/.config/one-ring/config.toml (or run `one-ring config init`).
 
 [sources]
-# Directories to scan.
-directories = ["~/projects"]
+# Directories to scan. Empty: the current directory.
+directories = []      # e.g. ["~/projects"]
 # true = also scan the whole home folder.
 whole_home = false
 
@@ -56,8 +56,9 @@ skip = []
 claude_dirs = []
 
 [integrations]
-# Attach status / next step from `enricher --json list`, if installed.
-enricher = false
+# A command printing a JSON list of {"path", "status", "next_step"}, used to
+# annotate repos on scan. Empty: off.
+enrich_command = []   # e.g. ["your-tool", "--json"]
 """
 
 
@@ -110,7 +111,7 @@ class Config:
     max_depth: int = 12
     workers: int = 8
     github: GitHubSettings = GitHubSettings()
-    enricher: bool = False
+    enrich_command: tuple[str, ...] = ()
     agents_skip: tuple[str, ...] = ()
     claude_dirs: tuple[str, ...] = ()
 
@@ -118,7 +119,7 @@ class Config:
         chosen = [Path(d).expanduser() for d in self.directories]
         if self.whole_home:
             chosen.append(Path.home())
-        return chosen
+        return chosen or [Path.cwd()]
 
 
 def _strings(table: dict, key: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -170,5 +171,5 @@ def load(path: Path | None = None) -> Config:
             host_aliases=_strings(gh, "host_aliases", ()),
             accounts=_pairs(gh, "accounts"),
         ),
-        enricher=_typed(integ, "enricher", False),
+        enrich_command=_strings(integ, "enrich_command", ()),
     )

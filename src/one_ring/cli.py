@@ -241,8 +241,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("scan", "scan sources and update the index (read-only on repos)")
     p.add_argument("paths", nargs="*", type=Path, help="default: configured sources")
     p.add_argument("--home", action="store_true", help="scan the whole home folder")
-    p.add_argument("--enricher", action=argparse.BooleanOptionalAction, default=None,
-                   help="attach status from the enricher tool")
+    p.add_argument("--enrich", action=argparse.BooleanOptionalAction, default=None,
+                   help="run the configured enrich_command")
     p.add_argument("--agents", action=argparse.BooleanOptionalAction, default=True,
                    help="also read AI agent session stores (default: yes)")
     add("summary", "totals over the index")
@@ -400,7 +400,7 @@ def run(args, console: Console) -> int:
             paths.append(Path.home())
         if not as_json:
             print("scanning...", file=sys.stderr)
-        result = ring.scan(paths or None, enricher=args.enricher)
+        result = ring.scan(paths or None, enrich=args.enrich)
         seen = ring.index_agents() if args.agents else None
 
         def render():

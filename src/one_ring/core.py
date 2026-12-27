@@ -76,7 +76,7 @@ class OneRing:
 
     # scanning
 
-    def scan(self, paths: list[Path] | None = None, enricher: bool | None = None) -> ScanResult:
+    def scan(self, paths: list[Path] | None = None, enrich: bool | None = None) -> ScanResult:
         cfg = self.config
         wanted = [Path(p).expanduser().resolve() for p in (paths or cfg.roots())]
         errors: list[dict[str, str]] = []
@@ -118,9 +118,9 @@ class OneRing:
         with ThreadPoolExecutor(max_workers=cfg.workers) as pool:
             repos = [r for r in pool.map(one, targets.items()) if r is not None]
 
-        if cfg.enricher if enricher is None else enricher:
-            if warning := integrations.enricher_annotate(repos):
-                errors.append({"path": "enricher", "error": warning})
+        if bool(cfg.enrich_command) if enrich is None else enrich:
+            if warning := integrations.annotate(repos, cfg.enrich_command):
+                errors.append({"path": "enrich_command", "error": warning})
 
         seen = {ident(g) for g in targets}  # includes repos that failed to scan
         unreadable = [e["path"] for e in errors if Path(e["path"]).is_absolute()]

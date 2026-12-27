@@ -8,6 +8,11 @@ Status: **phases 1 to 6** (scanner, index, GitHub cache, agent activity, CLI, re
 MCP server and HTTP API, web interface, terminal interface). Version 1 changes nothing.
 See [docs/CHECKPOINT.md](docs/CHECKPOINT.md).
 
+## License
+
+Apache-2.0, see `LICENSE`. The vendored framekit files are MIT, see
+`src/one_ring/webui/vendor/framekit/LICENSE`.
+
 ## Quickstart
 
 Needs Python 3.11+, [uv](https://docs.astral.sh/uv/) and git 2.36 or newer. GitHub features
@@ -16,7 +21,7 @@ also need the [`gh`](https://cli.github.com/) CLI, logged in.
 ```sh
 uv sync
 uv run one-ring config init          # writes ~/.config/one-ring/config.toml
-uv run one-ring scan                 # configured directories (default ~/projects)
+uv run one-ring scan                 # configured directories (default: current directory)
 uv run one-ring summary
 uv run one-ring activity             # the latest 25 agent sessions
 
@@ -31,7 +36,7 @@ To put `one-ring` on your PATH: `uv tool install --editable .`
 
 | Command | Shows |
 |---|---|
-| `scan [PATH...] [--home] [--enricher] [--no-agents]` | refresh the index |
+| `scan [PATH...] [--home] [--enrich] [--no-agents]` | refresh the index |
 | `activity [-n N\|--all] [--sort COLUMN] [-r] [--refresh]` | agent sessions: the activity queue |
 | `agents` | sessions per agent, mapped and unmapped |
 | `summary` | totals |
@@ -291,3 +296,8 @@ uv run pytest
 
 Tests build temporary repositories under a throwaway HOME and git config, and use a
 fake `gh`: they never reach GitHub. Design notes are in [docs/design](docs/design).
+
+## Before publishing
+
+`scripts/check_publishable.py [TERMS_FILE]` checks all history for home paths,
+private terms and non-noreply commit emails.

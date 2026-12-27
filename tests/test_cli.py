@@ -45,7 +45,8 @@ def test_unknown_repo_and_disabled_actions(capsys):
 
 def test_default_config_and_init(isolated):
     cfg = config.load()
-    assert cfg.directories == ("~/projects",) and not cfg.enricher
+    assert cfg.directories == () and not cfg.enrich_command
+    assert cfg.roots() == [Path.cwd()]
     assert cfg.github.users == () and cfg.github.extra_owners == ()
     assert main(["config", "init"]) == 0
     assert config.config_path().is_relative_to(isolated)
@@ -82,7 +83,7 @@ def test_bad_config(capsys):
 
 
 @pytest.mark.parametrize("payload,warns", [("ok", False), ("garbage", True)])
-def test_enricher_is_optional(tmp_path, root, monkeypatch, payload, warns):
+def test_enrich_command_is_optional(tmp_path, root, monkeypatch, payload, warns):
     repo = make_repo(root / "r")
     body = (json.dumps([{"path": str(repo), "status": "building", "next_step": "test it"}])
             if payload == "ok" else "not json")
@@ -90,8 +91,10 @@ def test_enricher_is_optional(tmp_path, root, monkeypatch, payload, warns):
     fake.parent.mkdir()
     fake.write_text(f"#!/bin/sh\ncat <<'END'\n{body}\nEND\n")
     fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    path = config.config_path()
+    path.parent.mkdir(parents=True)
+    path.write_text(f'[integrations]\nenrich_command = ["{fake}"]\n')
     ring = OneRing()
-    result = ring.scan([root], enricher=True)
+    result = ring.scan([root])
     assert bool(result.errors) == warns and result.repos == 1
     assert ring.repo("r").next_step == ("" if warns else "test it")

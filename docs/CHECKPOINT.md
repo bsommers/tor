@@ -27,7 +27,7 @@ not started: it needs the user's approval.
 | `agents.py` | read-only readers of the agents' session stores |
 | `activity.py` | map sessions to repos and branches; the activity queue |
 | `actions.py` | refusing stubs |
-| `integrations.py` | optional `enricher --json` enrichment |
+| `integrations.py` | optional enrichment from a configured command |
 
 ## Decisions
 
@@ -39,7 +39,7 @@ not started: it needs the user's approval.
   A repo that cannot be read keeps its last record.
 - GitHub rows are replaced only after a complete listing.
 - GitHub users and orgs have no built-in default; they are set in the local config.
-- `enricher` is optional and off by default.
+- `enrich_command` is optional and off by default.
 - Agent data kept: ids, directory, branch, times, store location. Never text.
 - The queue takes the newest N by last activity, then sorts. Subagents are folded into
   their parent unless asked for.

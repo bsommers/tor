@@ -48,7 +48,7 @@ def indexed(root, ring) -> OneRing:
     commit(repo, "g")
     (repo / "dirty.txt").write_text("x")
     make_repo(root / "beta")
-    ring.scan([root], enricher=False)
+    ring.scan([root], enrich=False)
     add_sessions(ring, [session(n, str(repo) if n % 2 else "", "feature" if n % 2 else "",
                                 ("claude", "codex")[n % 2]) for n in range(1, 61)])
     return ring

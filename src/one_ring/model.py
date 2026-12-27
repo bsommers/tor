@@ -72,8 +72,8 @@ class Repo:
     unpushed: int = 0             # distinct commits on no remote
     last_commit_ts: int = 0
     scanned_at: int = 0
-    status_note: str = ""         # from enricher, optional
-    next_step: str = ""           # from enricher, optional
+    status_note: str = ""         # from enrich_command, optional
+    next_step: str = ""           # from enrich_command, optional
     errors: list[str] = field(default_factory=list)
     branches: list[Branch] = field(default_factory=list)
     worktrees: list[Worktree] = field(default_factory=list)

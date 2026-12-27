@@ -21,7 +21,7 @@ CHROME = shutil.which("google-chrome") or shutil.which("chromium")
 @pytest.mark.skipif(not (NODE and CHROME), reason="needs node and Chrome")
 def test_navigation_keeps_the_view_and_its_address(root, ring, tmp_path):
     make_repo(root / "alpha")
-    ring.scan([root], enricher=False)
+    ring.scan([root], enrich=False)
     server = subprocess.Popen([sys.executable, "-m", "one_ring", "serve", "--port", "0"],
                               stderr=subprocess.PIPE, text=True)
     try:

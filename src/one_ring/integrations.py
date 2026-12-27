@@ -1,9 +1,8 @@
-"""Optional helpers from other local tools. Never required, never fatal."""
+"""Optional enrichment from a command of your choosing. Never required, never fatal."""
 
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -11,20 +10,22 @@ from .model import Repo
 from .scanner import clean
 
 
-def enricher_annotate(repos: list[Repo]) -> str:
-    """Attach enricher status / next step by path. Returns a warning or ''."""
-    exe = shutil.which("enricher")
-    if not exe:
-        return "enricher not on PATH; skipped"
+def annotate(repos: list[Repo], command: tuple[str, ...]) -> str:
+    """Attach status / next step by path. Returns a warning or ''.
+
+    The command must print a JSON list of {"path", "status", "next_step"}.
+    """
+    if not command:
+        return "no enrich_command configured; skipped"
+    argv = [str(Path(command[0]).expanduser()), *command[1:]]
     try:
-        proc = subprocess.run([exe, "--json", "list", "--horizon", "all", "--top", "0"],
-                              capture_output=True, text=True, timeout=60,
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=60,
                               stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
-            return f"enricher exited {proc.returncode}; skipped"
+            return f"enrich command exited {proc.returncode}; skipped"
         projects = {str(Path(p["path"]).resolve()): p for p in json.loads(proc.stdout)}
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as exc:
-        return f"enricher output unusable ({type(exc).__name__}); skipped"
+        return f"enrich command unusable ({type(exc).__name__}); skipped"
     for repo in repos:
         if project := projects.get(repo.path):
             repo.status_note = clean(str(project.get("status") or ""))[:300]
